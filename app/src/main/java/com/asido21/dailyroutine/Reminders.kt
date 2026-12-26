@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -94,12 +95,12 @@ object AlarmScheduler {
         val zone = ZoneId.systemDefault()
         val now = System.currentTimeMillis()
         val today = ScheduleRules.localDate(now, zone)
-        val todayPlan = ScheduleRules.plannedAt(today, task.hour, task.minute, zone)
+        val todayPlan = CalendarRules.effectivePlan(task, today, zone, dao.postponement(task.id, today.toString()))
         val handled = handledDate == today.toString() ||
             dao.completion(task.id, today.toString()) != null ||
             dao.notified(task.id, todayPlan)
-        val date = ScheduleRules.nextDate(now, task.hour, task.minute, zone, handled)
-        val planned = ScheduleRules.plannedAt(date, task.hour, task.minute, zone)
+        val date = if (!handled && now <= todayPlan + ScheduleRules.GRACE_MS) today else today.plusDays(1)
+        val planned = CalendarRules.effectivePlan(task, date, zone, dao.postponement(task.id, date.toString()))
         val intent = pending(context, task.id, date.toString(), planned)
         try {
             manager.setExactAndAllowWhileIdle(
@@ -110,8 +111,8 @@ object AlarmScheduler {
             } else {
                 val warningHandled = handledWarningDate == today.toString() ||
                     dao.completion(task.id, today.toString()) != null || dao.warned(task.id, todayPlan)
-                val warningDate = ScheduleRules.nextDate(now, task.hour, task.minute, zone, warningHandled)
-                val warningPlan = ScheduleRules.plannedAt(warningDate, task.hour, task.minute, zone)
+                val warningDate = if (!warningHandled && now <= todayPlan + ScheduleRules.GRACE_MS) today else today.plusDays(1)
+                val warningPlan = CalendarRules.effectivePlan(task, warningDate, zone, dao.postponement(task.id, warningDate.toString()))
                 manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
                     maxOf(warningPlan + ScheduleRules.WARNING_OFFSET_MS, now + 1000L),
                     pending(context, task.id, warningDate.toString(), warningPlan, warning = true))
@@ -158,26 +159,30 @@ object ReminderNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    fun show(context: Context, task: DailyTask, date: String, planned: Long, warning: Boolean = false): Boolean {
+    fun show(context: Context, task: DailyTask, date: String, planned: Long, warning: Boolean = false,
+             conflict: Boolean = false): Boolean {
         if (!permitted(context)) return false
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java).apply {
+            if (conflict) data = Uri.parse("routine://conflict/${task.id}/$date")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }, PendingIntent.FLAG_IMMUTABLE)
         val time = Instant.ofEpochMilli(planned).atZone(ZoneId.systemDefault())
             .format(DateTimeFormatter.ofPattern("HH:mm"))
-        val notification = NotificationCompat.Builder(context, CHANNEL)
+        val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_reminder)
-            .setContentTitle(if (warning) "Streak at risk: ${task.name}" else task.name)
-            .setContentText(if (warning) "5 minutes or less to stay on time • scheduled $time"
+            .setContentTitle(if (conflict) "Calendar conflict: ${task.name}" else if (warning) "Streak at risk: ${task.name}" else task.name)
+            .setContentText(if (conflict) "A busy event overlaps your task. Postpone or skip."
+                else if (warning) "5 minutes or less to stay on time • scheduled $time"
                 else "Scheduled $time • 30-minute grace period")
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setContentIntent(open)
-            .addAction(0, "Done", action(context, task, date, planned, DONE))
-            .addAction(0, "Skip", action(context, task, date, planned, SKIP))
-            .build()
+        if (conflict) builder.addAction(0, "Postpone", open)
+        else builder.addAction(0, "Done", action(context, task, date, planned, DONE))
+        builder.addAction(0, "Skip", action(context, task, date, planned, SKIP))
+        val notification = builder.build()
         return try {
             context.getSystemService(NotificationManager::class.java)
                 .notify(tag(task.id, date), 1, notification)
@@ -222,10 +227,23 @@ suspend fun recordCompletion(
     requestReasonNotification: Boolean = false
 ): Completion? {
     val actual = System.currentTimeMillis()
-    val dao = (context.applicationContext as RoutineApp).dao
-    val status = ScheduleRules.status(planned, actual, skipped)
-    dao.record(Completion(task.id, date, task.name, planned, actual, status, reasonPending = status != "ON_TIME"))
-    val saved = dao.completion(task.id, date)
+    val app = context.applicationContext as RoutineApp
+    val dao = app.dao
+    val saved = app.database.withTransaction {
+        val current = dao.task(task.id)?.takeIf { it.active } ?: return@withTransaction null
+        val override = dao.postponement(task.id, date)
+        val currentPlan = CalendarRules.effectivePlan(current, LocalDate.parse(date), ZoneId.systemDefault(), override)
+        if (planned != currentPlan) return@withTransaction null
+        val status = ScheduleRules.status(planned, actual, skipped)
+        if (dao.record(Completion(task.id, date, current.name, planned, actual, status,
+                reasonPending = status != "ON_TIME", originalPlannedAt = override?.originalPlannedAt)) == -1L)
+            return@withTransaction null
+        dao.completion(task.id, date)
+    }
+    if (saved == null) {
+        AlarmScheduler.schedule(context, task.id)
+        return null
+    }
     ReminderNotifications.cancel(context, task.id, date)
     if (requestReasonNotification && saved?.reasonPending == true) {
         ReminderNotifications.showReasonRequest(context, saved)
@@ -251,19 +269,20 @@ class ReminderReceiver : BroadcastReceiver() {
                 if (task == null || !task.active) return@launch
                 when (type) {
                     ALARM -> {
-                        val currentPlan = ScheduleRules.plannedAt(localDate, task.hour, task.minute, ZoneId.systemDefault())
+                        val currentPlan = CalendarRules.effectivePlan(task, localDate, ZoneId.systemDefault(), dao.postponement(id, date))
                         if (planned != currentPlan) {
                             AlarmScheduler.schedule(context, id)
                             return@launch
                         }
                         if (dao.completion(id, date) == null && !dao.notified(id, planned)) {
-                            if (ReminderNotifications.show(context, task, date, planned))
+                            val conflict = CalendarAccess.forPlan(context, planned).isNotEmpty()
+                            if (ReminderNotifications.show(context, task, date, planned, conflict = conflict))
                                 dao.markNotified(ReminderReceipt(id, planned))
                         }
                         AlarmScheduler.schedule(context, id, date)
                     }
                     GRACE_WARNING -> {
-                        val currentPlan = ScheduleRules.plannedAt(localDate, task.hour, task.minute, ZoneId.systemDefault())
+                        val currentPlan = CalendarRules.effectivePlan(task, localDate, ZoneId.systemDefault(), dao.postponement(id, date))
                         if (planned != currentPlan || !ReminderPreferences.graceWarning(context)) {
                             AlarmScheduler.schedule(context, id)
                             return@launch
@@ -271,12 +290,21 @@ class ReminderReceiver : BroadcastReceiver() {
                         val now = System.currentTimeMillis()
                         if (ScheduleRules.warningEligible(now, planned) && dao.completion(id, date) == null &&
                             !dao.warned(id, planned)) {
-                            if (ReminderNotifications.show(context, task, date, planned, warning = true))
+                            val conflict = CalendarAccess.forPlan(context, planned).isNotEmpty()
+                            if (ReminderNotifications.show(context, task, date, planned, warning = true, conflict = conflict))
                                 dao.markWarned(GraceReceipt(id, planned))
                         }
                         AlarmScheduler.schedule(context, id, handledWarningDate = date)
                     }
-                    DONE, SKIP -> recordCompletion(context, task, date, planned, type == SKIP, requestReasonNotification = true)
+                    DONE, SKIP -> {
+                        val override = dao.postponement(id, date)
+                        // A stale action from the old reminder must not replace a new planned time.
+                        if (override != null && planned != CalendarRules.effectivePlan(task, localDate, ZoneId.systemDefault(), override)) {
+                            AlarmScheduler.schedule(context, id)
+                            return@launch
+                        }
+                        recordCompletion(context, task, date, planned, type == SKIP, requestReasonNotification = true)
+                    }
                 }
             } catch (exception: Exception) {
                 Log.e("RoutineAlarm", "Unable to process reminder", exception)

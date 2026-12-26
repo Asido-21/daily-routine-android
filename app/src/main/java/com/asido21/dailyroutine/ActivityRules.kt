@@ -11,7 +11,15 @@ enum class LogKind(val label: String, val shortLabel: String, val isMeal: Boolea
     BREAKFAST("Breakfast", "Breakfast", true),
     LUNCH("Lunch", "Lunch", true),
     DINNER("Dinner", "Dinner", true),
-    SNACK("Snack", "Snack", true);
+    SNACK("Snack", "Snack", true),
+    FAJR("Fajr", "Fajr", false),
+    DHUHR("Dhuhr", "Dhuhr", false),
+    ASR("Asr", "Asr", false),
+    MAGHRIB("Maghrib", "Maghrib", false),
+    ISHA("Isha", "Isha", false),
+    JUMMAH("Jumu’ah", "Jumu’ah", false);
+
+    val isPrayer: Boolean get() = this in PrayerRules.allKinds
 
     companion object {
         fun fromStored(value: String): LogKind? = entries.firstOrNull { it.name == value }
@@ -32,7 +40,7 @@ object ActivityRules {
 
     fun makeEntry(kind: LogKind, timestamp: Long, zone: ZoneId): ActivityEntry =
         ActivityEntry(
-            kind = kind.name,
+            kind = PrayerRules.kindForDate(kind, Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()).name,
             occurredAt = timestamp,
             localDate = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString(),
             zoneId = zone.id
@@ -58,7 +66,7 @@ object ActivityRules {
         val timestamp = if (sameTime) entry.occurredAt else selected.atZone(zone).toInstant().toEpochMilli()
         val actualDate = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
         return entry.copy(
-            kind = kind.name,
+            kind = PrayerRules.kindForDate(kind, actualDate).name,
             occurredAt = timestamp,
             localDate = actualDate.toString(),
             zoneId = zone.id,

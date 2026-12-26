@@ -30,13 +30,24 @@ data class StreakSummary(
 )
 
 object StreakRules {
+    fun eligibleTasks(tasks: List<DailyTask>, history: List<Completion>, date: LocalDate): List<DailyTask> {
+        val dateText = date.toString()
+        val logged = history.filter { it.date == dateText }.map { it.taskId }.toSet()
+        return tasks.filter { task ->
+            val created = runCatching { LocalDate.parse(task.createdDate) }.getOrNull()
+            created != null && !date.isBefore(created) &&
+                (task.archivedDate == null || dateText < task.archivedDate || task.id in logged)
+        }
+    }
+
     /**
      * A task's lifetime—not the current task count—defines historical eligibility.
      * Removal takes effect on the configured archive date; already-due tasks remain
      * eligible until tomorrow. Logged occurrences always remain eligible for their date.
      */
     fun summarize(
-        tasks: List<DailyTask>, history: List<Completion>, today: LocalDate, now: Long, zone: ZoneId
+        tasks: List<DailyTask>, history: List<Completion>, today: LocalDate, now: Long, zone: ZoneId,
+        postponements: List<TaskPostponement> = emptyList()
     ): StreakSummary {
         val tracked = tasks.mapNotNull { task ->
             runCatching { LocalDate.parse(task.createdDate) }.getOrNull()?.let { task to it }
@@ -45,6 +56,7 @@ object StreakRules {
         val historyByDate = history.groupBy { it.date }.mapValues { (_, values) ->
             values.associateBy { it.taskId }
         }
+        val overrides = postponements.associateBy { it.taskId to it.date }
         val days = mutableListOf<DayProgress>()
         var day = first
         var consistency = 0
@@ -72,7 +84,7 @@ object StreakRules {
                     else -> {
                         unresolved++
                         if (day.isBefore(today) ||
-                            now > ScheduleRules.plannedAt(day, task.hour, task.minute, zone) + ScheduleRules.GRACE_MS
+                            now > CalendarRules.effectivePlan(task, day, zone, overrides[task.id to dateText]) + ScheduleRules.GRACE_MS
                         ) overdue++
                     }
                 }
@@ -94,6 +106,6 @@ object StreakRules {
             bestPunctuality = maxOf(bestPunctuality, punctuality)
             day = day.plusDays(1)
         }
-        return StreakSummary(consistency, punctuality, bestConsistency, bestPunctuality, days.takeLast(7))
+        return StreakSummary(consistency, punctuality, bestConsistency, bestPunctuality, days)
     }
 }

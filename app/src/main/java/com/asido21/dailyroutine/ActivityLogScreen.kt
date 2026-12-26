@@ -147,6 +147,7 @@ internal fun ActivityLogScreen(
             item {
                 QuickLogOverview(entries, onLog, onOpenLog = null, isSaving = isSaving)
             }
+            item { PrayerLog(today, entries, onLog, onEdit, isSaving) }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Meal types", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -267,7 +268,7 @@ internal fun ActivityEntryEditor(entry: ActivityEntry, onDismiss: () -> Unit, on
                         Text(kind.label)
                     }
                     DropdownMenu(expanded = showKinds, onDismissRequest = { showKinds = false }) {
-                        LogKind.entries.forEach { option ->
+                        LogKind.entries.filter { !it.isPrayer || it in PrayerRules.dailyKinds(date) }.forEach { option ->
                             DropdownMenuItem(text = { Text(option.label) },
                                 onClick = { kind = option; showKinds = false })
                         }
@@ -279,6 +280,7 @@ internal fun ActivityEntryEditor(entry: ActivityEntry, onDismiss: () -> Unit, on
                     onClick = {
                         DatePickerDialog(context, pickerTheme, { _, year, month, day ->
                             date = LocalDate.of(year, month + 1, day)
+                            kind = PrayerRules.kindForDate(kind, date)
                         }, date.year, date.monthValue - 1, date.dayOfMonth)
                             .apply { datePicker.maxDate = System.currentTimeMillis() }.show()
                     }

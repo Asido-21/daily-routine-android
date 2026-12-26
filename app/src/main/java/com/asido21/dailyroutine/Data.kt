@@ -28,7 +28,8 @@ data class Completion(
     val status: String,
     val reason: String? = null,
     val note: String? = null,
-    @ColumnInfo(defaultValue = "0") val reasonPending: Boolean = false
+    @ColumnInfo(defaultValue = "0") val reasonPending: Boolean = false,
+    val originalPlannedAt: Long? = null
 )
 
 @Entity(tableName = "reminders", primaryKeys = ["taskId", "plannedAt"])
@@ -57,6 +58,12 @@ interface ActivityDao {
     @Query("SELECT * FROM activity_entries WHERE localDate = :date ORDER BY occurredAt DESC, id DESC")
     fun observeDate(date: String): Flow<List<ActivityEntry>>
 
+    @Query("SELECT * FROM activity_entries WHERE kind IN (:kinds) ORDER BY localDate, occurredAt")
+    fun observeKinds(kinds: List<String>): Flow<List<ActivityEntry>>
+
+    @Query("SELECT * FROM activity_entries WHERE localDate = :date AND kind IN (:kinds)")
+    suspend fun entriesOfKinds(date: String, kinds: List<String>): List<ActivityEntry>
+
     @Insert
     suspend fun insert(entry: ActivityEntry): Long
 
@@ -70,8 +77,26 @@ interface ActivityDao {
     suspend fun find(id: Long): ActivityEntry?
 }
 
+@Entity(tableName = "postponements", primaryKeys = ["taskId", "date"])
+data class TaskPostponement(
+    val taskId: Long,
+    val date: String,
+    val originalPlannedAt: Long,
+    val hour: Int,
+    val minute: Int
+)
+
 @Dao
 interface RoutineDao {
+    @Query("SELECT * FROM postponements")
+    fun observePostponements(): Flow<List<TaskPostponement>>
+
+    @Query("SELECT * FROM postponements WHERE taskId = :id AND date = :date")
+    suspend fun postponement(id: Long, date: String): TaskPostponement?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putPostponement(postponement: TaskPostponement)
+
     @Query("SELECT * FROM tasks WHERE active = 1 ORDER BY hour, minute, id")
     fun observeTasks(): Flow<List<DailyTask>>
 
@@ -127,12 +152,19 @@ interface RoutineDao {
     suspend fun pruneGraceReceipts(before: Long)
 }
 
-@Database(entities = [DailyTask::class, Completion::class, ReminderReceipt::class, GraceReceipt::class, ActivityEntry::class], version = 3)
+@Database(entities = [DailyTask::class, Completion::class, ReminderReceipt::class, GraceReceipt::class, ActivityEntry::class, TaskPostponement::class], version = 4)
 abstract class RoutineDatabase : RoomDatabase() {
     abstract fun dao(): RoutineDao
     abstract fun activityDao(): ActivityDao
 
     companion object {
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE completions ADD COLUMN originalPlannedAt INTEGER")
+                db.execSQL("CREATE TABLE IF NOT EXISTS postponements (taskId INTEGER NOT NULL, date TEXT NOT NULL, originalPlannedAt INTEGER NOT NULL, hour INTEGER NOT NULL, minute INTEGER NOT NULL, PRIMARY KEY(taskId, date))")
+            }
+        }
+
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS activity_entries (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, kind TEXT NOT NULL, occurredAt INTEGER NOT NULL, capturedAt INTEGER NOT NULL, localDate TEXT NOT NULL, zoneId TEXT NOT NULL, caloriesKcal INTEGER, note TEXT)")
@@ -161,7 +193,7 @@ abstract class RoutineDatabase : RoomDatabase() {
 class RoutineApp : Application() {
     val database by lazy {
         Room.databaseBuilder(this, RoutineDatabase::class.java, "routine.db")
-            .addMigrations(RoutineDatabase.MIGRATION_1_2, RoutineDatabase.MIGRATION_2_3).build()
+            .addMigrations(RoutineDatabase.MIGRATION_1_2, RoutineDatabase.MIGRATION_2_3, RoutineDatabase.MIGRATION_3_4).build()
     }
     val dao get() = database.dao()
     val activityDao get() = database.activityDao()

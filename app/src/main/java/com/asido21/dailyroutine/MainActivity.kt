@@ -49,8 +49,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import androidx.room.withTransaction
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
@@ -72,14 +74,16 @@ private enum class Screen { TODAY, LOG, HISTORY, SETTINGS }
 
 class MainActivity : ComponentActivity() {
     private var reasonTarget by mutableStateOf<Pair<Long, String>?>(null)
+    private var conflictTarget by mutableStateOf<ConflictRequest?>(null)
 
     private fun readReasonTarget(intent: Intent?) {
         val uri = intent?.data ?: return
-        if (uri.scheme != "routine" || uri.host != "reason") return
+        if (uri.scheme != "routine" || uri.host !in listOf("reason", "conflict")) return
         val parts = uri.pathSegments
         val id = parts.getOrNull(0)?.toLongOrNull() ?: return
         val date = parts.getOrNull(1) ?: return
-        reasonTarget = id to date
+        if (uri.host == "reason") reasonTarget = id to date
+        else conflictTarget = ConflictRequest(id, date)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,7 +113,9 @@ class MainActivity : ComponentActivity() {
                         preferences.edit().putString("theme", it.name).apply()
                     },
                     reasonTarget = reasonTarget,
-                    onReasonTargetHandled = { reasonTarget = null }
+                    onReasonTargetHandled = { reasonTarget = null },
+                    conflictTarget = conflictTarget,
+                    onConflictTargetHandled = { conflictTarget = null }
                 )
             }
         }
@@ -160,7 +166,9 @@ private fun RoutineScreen(
     themeMode: ThemeMode,
     onThemeChange: (ThemeMode) -> Unit,
     reasonTarget: Pair<Long, String>?,
-    onReasonTargetHandled: () -> Unit
+    onReasonTargetHandled: () -> Unit,
+    conflictTarget: ConflictRequest?,
+    onConflictTargetHandled: () -> Unit
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as RoutineApp
@@ -170,6 +178,7 @@ private fun RoutineScreen(
     val haptic = LocalHapticFeedback.current
     val allTasks by dao.observeAllTasks().collectAsStateWithLifecycle(initialValue = emptyList())
     val history by dao.observeHistory().collectAsStateWithLifecycle(initialValue = emptyList())
+    val postponements by dao.observePostponements().collectAsStateWithLifecycle(initialValue = emptyList())
     val tasks = allTasks.filter { it.active }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val zone = ZoneId.systemDefault()
@@ -179,12 +188,24 @@ private fun RoutineScreen(
     val loadedTodayActivities by todayActivityFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val todayActivities = loadedTodayActivities.filter { it.localDate == date }
     val byTask = history.filter { it.date == date }.associateBy { it.taskId }
-    val streak = remember(allTasks, history, today, now, zone) {
-        StreakRules.summarize(allTasks, history, today, now, zone)
+    val todayPostponements = postponements.filter { it.date == date }.associateBy { it.taskId }
+    val streak = remember(allTasks, history, postponements, today, now, zone) {
+        StreakRules.summarize(allTasks, history, today, now, zone, postponements)
     }
     val progress = streak.days.last()
     val pendingReasons = history.filter { it.reasonPending }
     var screen by remember { mutableStateOf(Screen.TODAY) }
+    var showAllHistory by remember { mutableStateOf(false) }
+    var calendarEnabled by remember { mutableStateOf(CalendarAccess.enabled(context)) }
+    var calendarGranted by remember { mutableStateOf(CalendarAccess.hasPermission(context)) }
+    var calendarRead by remember { mutableStateOf(CalendarRead()) }
+    var conflictDialog by remember { mutableStateOf<ConflictRequest?>(null) }
+    val conflictEvents = if (calendarEnabled) calendarRead.events else emptyList()
+    val conflicts = remember(tasks, todayPostponements, conflictEvents, today, byTask, zone) {
+        tasks.filter { byTask[it.id] == null }.associate { task ->
+            task.id to CalendarRules.conflicts(CalendarRules.effectivePlan(task, today, zone, todayPostponements[task.id]), conflictEvents)
+        }.filterValues { it.isNotEmpty() }
+    }
     var editor by remember { mutableStateOf<DailyTask?>(null) }
     var archive by remember { mutableStateOf<DailyTask?>(null) }
     var reasonEditor by remember { mutableStateOf<Completion?>(null) }
@@ -202,6 +223,22 @@ private fun RoutineScreen(
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         notifications = ReminderNotifications.permitted(context)
         scope.launch { AlarmScheduler.rescheduleAll(context) }
+    }
+
+    val calendarPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        calendarGranted = granted
+        CalendarAccess.setEnabled(context, granted)
+        calendarEnabled = granted
+        if (!granted) scope.launch { snackbar.showSnackbar("Calendar access not granted. Normal reminders still work.") }
+    }
+    fun toggleCalendar(enabled: Boolean) {
+        if (enabled && !CalendarAccess.hasPermission(context)) {
+            calendarPermission.launch(Manifest.permission.READ_CALENDAR)
+        } else {
+            CalendarAccess.setEnabled(context, enabled)
+            calendarGranted = CalendarAccess.hasPermission(context)
+            calendarEnabled = CalendarAccess.enabled(context)
+        }
     }
 
     fun notificationSettings() {
@@ -227,8 +264,39 @@ private fun RoutineScreen(
             delay(10_000L)
         }
     }
-    LaunchedEffect(history, reasonTarget, reasonEditor, activityEditor, activityDelete, editor, archive) {
-        if (reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null) {
+    LaunchedEffect(calendarEnabled, today, zone, lifecycle) {
+        if (!calendarEnabled) {
+            calendarRead = CalendarRead()
+        } else {
+            calendarRead = CalendarRead()
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    calendarRead = CalendarAccess.day(context, today, zone)
+                    delay(30_000L)
+                }
+            }
+        }
+    }
+    LaunchedEffect(conflictDialog, tasks, byTask, date) {
+        val target = conflictDialog
+        if (target != null && (target.date != date || byTask[target.taskId] != null ||
+                tasks.none { it.id == target.taskId })) conflictDialog = null
+    }
+    LaunchedEffect(conflictTarget, tasks, byTask, date, reasonEditor, activityEditor, activityDelete, editor, archive) {
+        val target = conflictTarget
+        if (target != null && reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null) {
+            if (target.date != date || byTask[target.taskId] != null) {
+                onConflictTargetHandled()
+                snackbar.showSnackbar("This task is no longer pending today.")
+            } else if (tasks.any { it.id == target.taskId }) {
+                screen = Screen.TODAY
+                conflictDialog = target
+                onConflictTargetHandled()
+            }
+        }
+    }
+    LaunchedEffect(history, reasonTarget, reasonEditor, activityEditor, activityDelete, editor, archive, conflictDialog, conflictTarget) {
+        if (reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null && conflictDialog == null && conflictTarget == null) {
             val target = reasonTarget
             val requested = if (target == null) null else history.find {
                 it.taskId == target.first && it.date == target.second && it.status != "ON_TIME"
@@ -248,6 +316,8 @@ private fun RoutineScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 exact = AlarmScheduler.permitted(context)
                 notifications = ReminderNotifications.permitted(context)
+                calendarGranted = CalendarAccess.hasPermission(context)
+                calendarEnabled = CalendarAccess.enabled(context)
                 now = System.currentTimeMillis()
                 scope.launch { AlarmScheduler.rescheduleAll(context) }
             }
@@ -256,27 +326,36 @@ private fun RoutineScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    fun record(task: DailyTask, skipped: Boolean) {
+    fun record(task: DailyTask, skipped: Boolean, presetReason: String? = null) {
         if (savingTasks.contains(task.id)) return
         savingTasks.add(task.id)
         scope.launch {
             try {
                 val stamp = LocalDate.now()
-                val planned = ScheduleRules.plannedAt(stamp, task.hour, task.minute, ZoneId.systemDefault())
+                val planned = CalendarRules.effectivePlan(task, stamp, ZoneId.systemDefault(),
+                    dao.postponement(task.id, stamp.toString()))
                 val saved = recordCompletion(context, task, stamp.toString(), planned, skipped)
                 if (saved != null) {
                     if (saved.reasonPending) {
                         didAutoPrompt = true
-                        reasonEditor = saved
+                        reasonEditor = if (presetReason != null) saved.copy(reason = presetReason) else saved
                     } else {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         snackbar.showSnackbar("Task completed on time")
                     }
-                }
+                } else snackbar.showSnackbar("Task already logged or schedule changed. Refresh and try again.")
             } finally {
                 savingTasks.remove(task.id)
             }
         }
+    }
+
+    suspend fun prayerDuplicate(entry: ActivityEntry): Boolean {
+        val kind = LogKind.fromStored(entry.kind)?.takeIf { it.isPrayer } ?: return false
+        val day = LocalDate.parse(entry.localDate)
+        val entries = activityDao.entriesOfKinds(entry.localDate, PrayerRules.allKinds.map { it.name })
+        return entries.any { it.id != entry.id &&
+            LogKind.fromStored(it.kind)?.let { PrayerRules.kindForDate(it, day) } == kind }
     }
 
     fun logActivity(kind: LogKind) {
@@ -289,7 +368,9 @@ private fun RoutineScreen(
         val entry = ActivityRules.makeEntry(kind, System.currentTimeMillis(), ZoneId.systemDefault())
         scope.launch {
             val id = try {
-                activityDao.insert(entry)
+                app.database.withTransaction {
+                    if (prayerDuplicate(entry)) null else activityDao.insert(entry)
+                }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
@@ -299,11 +380,16 @@ private fun RoutineScreen(
             } finally {
                 savingKinds.remove(kind)
             }
+            if (id == null) {
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar("This prayer is already logged for today.")
+                return@launch
+            }
             val saved = entry.copy(id = id)
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             snackbar.currentSnackbarData?.dismiss()
             val result = snackbar.showSnackbar(
-                message = "${kind.label} logged at ${activityTime(saved)}",
+                message = "${LogKind.fromStored(entry.kind)?.label ?: kind.label} logged at ${activityTime(saved)}",
                 actionLabel = "Undo",
                 duration = SnackbarDuration.Long
             )
@@ -323,8 +409,8 @@ private fun RoutineScreen(
                     icon = { Icon(Icons.Default.Home, contentDescription = null) }, label = { Text("Today") })
                 NavigationBarItem(selected = screen == Screen.LOG, onClick = { screen = Screen.LOG },
                     icon = { Icon(Icons.Default.List, contentDescription = null) }, label = { Text("Log") })
-                NavigationBarItem(selected = screen == Screen.HISTORY, onClick = { screen = Screen.HISTORY },
-                    icon = { Icon(Icons.Default.DateRange, contentDescription = null) }, label = { Text("History") })
+                NavigationBarItem(selected = screen == Screen.HISTORY, onClick = { screen = Screen.HISTORY; showAllHistory = false },
+                    icon = { Icon(Icons.Default.DateRange, contentDescription = null) }, label = { Text("Progress") })
                 NavigationBarItem(selected = screen == Screen.SETTINGS, onClick = { screen = Screen.SETTINGS },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) }, label = { Text("Settings") })
             }
@@ -354,6 +440,8 @@ private fun RoutineScreen(
                 item { StreakCard(streak, progress, today) }
                 item { QuickLogOverview(todayActivities, ::logActivity, onOpenLog = { screen = Screen.LOG },
                     isSaving = { savingKinds.contains(it) }) }
+                item { PrayerLog(today, todayActivities, ::logActivity, { activityEditor = it },
+                    { savingKinds.contains(it) }) }
                 if (!exact || !notifications) item {
                     PermissionCard(exact, notifications, ::notificationSettings, ::exactSettings)
                 }
@@ -369,7 +457,26 @@ private fun RoutineScreen(
                         }
                     }
                 }
-                item { NextTask(tasks, byTask, now, today) }
+                if (calendarEnabled && calendarRead.unavailable) item {
+                    Text("Device calendar is temporarily unavailable. Normal reminders still work.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                if (conflicts.isNotEmpty()) item {
+                    ElevatedCard(onClick = {
+                        val task = tasks.first { conflicts.containsKey(it.id) }
+                        conflictDialog = ConflictRequest(task.id, date)
+                    }) {
+                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Calendar conflict", fontWeight = FontWeight.SemiBold)
+                                Text("${conflicts.size} task${if (conflicts.size == 1) "" else "s"} overlap your device calendar.",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text("Review", color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+                item { NextTask(tasks, byTask, now, today, todayPostponements) }
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Your routine", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
@@ -389,6 +496,9 @@ private fun RoutineScreen(
                 }
                 items(tasks, key = { it.id }) { task ->
                     TaskCard(task, byTask[task.id], now, today, savingTasks.contains(task.id),
+                        CalendarRules.effectivePlan(task, today, zone, todayPostponements[task.id]),
+                        todayPostponements[task.id], conflicts.containsKey(task.id),
+                        onConflict = { conflictDialog = ConflictRequest(task.id, date) },
                         onEdit = { editor = task },
                         onArchive = { archive = task },
                         onRecord = { record(task, it) },
@@ -399,16 +509,60 @@ private fun RoutineScreen(
             Screen.LOG -> ActivityLogScreen(today = today, dao = activityDao, onLog = ::logActivity,
                 onEdit = { activityEditor = it }, onDelete = { activityDelete = it },
                 isSaving = { savingKinds.contains(it) }, modifier = Modifier.padding(padding))
-            Screen.HISTORY -> HistoryScreen(history, onReason = { reasonEditor = it }, modifier = Modifier.padding(padding))
+            Screen.HISTORY -> if (showAllHistory) {
+                HistoryScreen(history, onReason = { reasonEditor = it }, onBackToProgress = { showAllHistory = false },
+                    modifier = Modifier.padding(padding))
+            } else {
+                ProgressScreen(today, streak, allTasks, history, postponements, activityDao, onReason = { reasonEditor = it },
+                    onAllHistory = { showAllHistory = true }, modifier = Modifier.padding(padding))
+            }
             Screen.SETTINGS -> SettingsScreen(themeMode, onThemeChange, exact, notifications,
                 ::exactSettings, ::notificationSettings, graceWarning, { enabled ->
                     graceWarning = enabled
                     ReminderPreferences.setGraceWarning(context, enabled)
                     scope.launch { AlarmScheduler.rescheduleAll(context) }
-                }, Modifier.padding(padding))
+                }, calendarEnabled, calendarGranted, ::toggleCalendar, Modifier.padding(padding))
         }
     }
 
+    conflictDialog?.let { request ->
+        val task = tasks.find { it.id == request.taskId }
+        if (task != null && request.date == date && byTask[task.id] == null) {
+            val planned = CalendarRules.effectivePlan(task, today, zone, todayPostponements[task.id])
+            CalendarConflictDialog(task, planned, today, conflictEvents, now, zone,
+                onDismiss = { conflictDialog = null },
+                onSkip = { conflictDialog = null; record(task, true, "Calendar conflict") },
+                onPostpone = { chosen ->
+                    conflictDialog = null
+                    scope.launch {
+                        val refreshed = CalendarAccess.day(context, today, zone)
+                        if (CalendarRules.conflicts(chosen, refreshed.events).isNotEmpty()) {
+                            snackbar.showSnackbar("That time now overlaps a calendar event. Choose another time.")
+                            return@launch
+                        }
+                        val accepted = app.database.withTransaction {
+                            val stamp = LocalDate.now()
+                            val latest = dao.task(task.id)?.takeIf { it.active } ?: return@withTransaction false
+                            if (stamp.toString() != request.date || dao.completion(task.id, request.date) != null)
+                                return@withTransaction false
+                            val existing = dao.postponement(task.id, request.date)
+                            val current = CalendarRules.effectivePlan(latest, stamp, ZoneId.systemDefault(), existing)
+                            if (current != planned || !CalendarRules.validPostpone(current, chosen, System.currentTimeMillis(),
+                                    stamp, ZoneId.systemDefault())) return@withTransaction false
+                            dao.putPostponement(CalendarRules.toPostponement(task, stamp,
+                                existing?.originalPlannedAt ?: current, chosen, ZoneId.systemDefault()))
+                            true
+                        }
+                        if (accepted) {
+                            ReminderNotifications.cancel(context, task.id, request.date)
+                            AlarmScheduler.schedule(context, task.id)
+                            snackbar.showSnackbar("Today only: moved to ${calendarTime(chosen)}")
+                        } else snackbar.showSnackbar("Schedule changed. Try again.")
+                    }
+                }
+            )
+        }
+    }
     editor?.let { initial ->
         TaskEditor(initial, onDismiss = { editor = null }, onSave = { changed ->
             editor = null
@@ -433,7 +587,7 @@ private fun RoutineScreen(
                     archive = null
                     scope.launch {
                         val stamp = LocalDate.now()
-                        val planned = ScheduleRules.plannedAt(stamp, task.hour, task.minute, ZoneId.systemDefault())
+                        val planned = CalendarRules.effectivePlan(task, stamp, ZoneId.systemDefault(), dao.postponement(task.id, stamp.toString()))
                         val effectiveDate = if (System.currentTimeMillis() >= planned) stamp.plusDays(1) else stamp
                         dao.archive(task.id, effectiveDate.toString())
                         AlarmScheduler.schedule(context, task.id)
@@ -459,10 +613,15 @@ private fun RoutineScreen(
         ActivityEntryEditor(entry, onDismiss = { activityEditor = null }, onSave = { changed ->
             activityEditor = null
             scope.launch {
-                if (activityDao.update(changed) == 1) {
-                    snackbar.currentSnackbarData?.dismiss()
-                    snackbar.showSnackbar("Activity updated")
+                val result = app.database.withTransaction {
+                    if (prayerDuplicate(changed)) -1 else activityDao.update(changed)
                 }
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar(when (result) {
+                    1 -> "Activity updated"
+                    -1 -> "That prayer is already logged on this date."
+                    else -> "Entry no longer exists."
+                })
             }
         })
     }
@@ -483,8 +642,11 @@ private fun RoutineScreen(
                         val result = snackbar.showSnackbar("Activity deleted", actionLabel = "Undo",
                             duration = SnackbarDuration.Long)
                         if (result == SnackbarResult.ActionPerformed) {
-                            activityDao.insert(entry)
-                            snackbar.showSnackbar("Activity restored")
+                            val restored = app.database.withTransaction {
+                                if (prayerDuplicate(entry)) false
+                                else { activityDao.insert(entry); true }
+                            }
+                            snackbar.showSnackbar(if (restored) "Activity restored" else "That prayer was already logged again.")
                         }
                     }
                 }
@@ -560,11 +722,12 @@ private fun StreakCard(streak: StreakSummary, progress: DayProgress, today: Loca
 }
 
 @Composable
-private fun NextTask(tasks: List<DailyTask>, completed: Map<Long, Completion>, now: Long, date: LocalDate) {
+private fun NextTask(tasks: List<DailyTask>, completed: Map<Long, Completion>, now: Long, date: LocalDate,
+                     postponements: Map<Long, TaskPostponement>) {
     val zone = ZoneId.systemDefault()
     val plans = tasks.filter { completed[it.id] == null }.map {
-        it to ScheduleRules.plannedAt(date, it.hour, it.minute, zone)
-    }
+        it to CalendarRules.effectivePlan(it, date, zone, postponements[it.id])
+    }.sortedBy { it.second }
     val next = plans.firstOrNull { now <= it.second + ScheduleRules.GRACE_MS } ?: plans.firstOrNull()
     if (next != null) {
         val (task, time) = next
@@ -580,7 +743,7 @@ private fun NextTask(tasks: List<DailyTask>, completed: Map<Long, Completion>, n
                     Text(task.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(formatTime(task.hour, task.minute), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text(calendarTime(time, zone), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     Text(if (due) "${remaining(time + ScheduleRules.GRACE_MS - now)} left"
                         else if (overdue) "Late by ${remaining(now - time)}" else "In ${remaining(time - now)}",
                         color = if (overdue) palette.error else palette.onSurfaceVariant,
@@ -594,9 +757,9 @@ private fun NextTask(tasks: List<DailyTask>, completed: Map<Long, Completion>, n
 @Composable
 private fun TaskCard(
     task: DailyTask, completion: Completion?, now: Long, date: LocalDate, saving: Boolean,
+    planned: Long, postponement: TaskPostponement?, hasConflict: Boolean, onConflict: () -> Unit,
     onEdit: () -> Unit, onArchive: () -> Unit, onRecord: (Boolean) -> Unit, onReason: () -> Unit
 ) {
-    val planned = ScheduleRules.plannedAt(date, task.hour, task.minute, ZoneId.systemDefault())
     val due = completion == null && now >= planned && now <= planned + ScheduleRules.GRACE_MS
     val overdue = completion == null && now > planned + ScheduleRules.GRACE_MS
     val palette = MaterialTheme.colorScheme
@@ -621,8 +784,8 @@ private fun TaskCard(
         Column(Modifier.fillMaxWidth().animateContentSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(horizontalAlignment = Alignment.Start, modifier = Modifier.width(66.dp)) {
-                    Text(formatTime(task.hour, task.minute), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text("Daily", color = palette.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    Text(calendarTime(completion?.plannedAt ?: planned), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text(if (postponement != null) "Today only" else "Daily", color = palette.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 }
                 Box(Modifier.height(40.dp).width(2.dp).background(
                     if (overdue) palette.error else if (due) palette.secondary else palette.primary.copy(alpha = .55f)))
@@ -639,6 +802,10 @@ private fun TaskCard(
                         DropdownMenuItem(text = { Text("Remove") }, onClick = { menu = false; onArchive() })
                     }
                 }
+            }
+            if (postponement != null) Text("Originally ${calendarTime(postponement.originalPlannedAt)}", style = MaterialTheme.typography.bodySmall)
+            if (completion == null && hasConflict) {
+                OutlinedButton(onClick = onConflict, modifier = Modifier.fillMaxWidth()) { Text("Resolve calendar conflict") }
             }
             if (completion == null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -674,7 +841,8 @@ private fun PermissionCard(exact: Boolean, notifications: Boolean, onNotificatio
 private fun SettingsScreen(
     themeMode: ThemeMode, onThemeChange: (ThemeMode) -> Unit, exact: Boolean, notifications: Boolean,
     onExact: () -> Unit, onNotifications: () -> Unit, graceWarning: Boolean,
-    onGraceWarningChange: (Boolean) -> Unit, modifier: Modifier = Modifier
+    onGraceWarningChange: (Boolean) -> Unit, calendarEnabled: Boolean, calendarGranted: Boolean,
+    onCalendarToggle: (Boolean) -> Unit, modifier: Modifier = Modifier
 ) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Text("Settings", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold) }
@@ -712,18 +880,36 @@ private fun SettingsScreen(
             }
         }
         item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Device calendar", fontWeight = FontWeight.SemiBold)
+                            Text(if (calendarEnabled) "Read-only access enabled" else if (calendarGranted) "Calendar checking off" else "Permission not granted",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked = calendarEnabled, onCheckedChange = onCalendarToggle)
+                    }
+                    Text("Find busy events that overlap your task. Events stay in your calendar; the app cannot edit them.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        item {
             Text("Your data", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Text("Stored locally on your phone. No account, analytics, or internet permission.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
-        item { Text("Daily Routine • 0.3.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Text("Daily Routine • 0.4.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
 @Composable
-private fun HistoryScreen(history: List<Completion>, onReason: (Completion) -> Unit, modifier: Modifier = Modifier) {
+private fun HistoryScreen(history: List<Completion>, onReason: (Completion) -> Unit,
+                          onBackToProgress: () -> Unit, modifier: Modifier = Modifier) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
+            TextButton(onClick = onBackToProgress) { Text("Back to progress") }
             Text("History", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             Text("Scheduled tasks, completion times, and reasons.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -749,6 +935,7 @@ private fun HistoryScreen(history: List<Completion>, onReason: (Completion) -> U
                             Text(label, color = if (record.status == "ON_TIME") MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
                         }
+                        record.originalPlannedAt?.let { Text("Originally ${formatActual(it)}", style = MaterialTheme.typography.bodySmall) }
                         Text("Planned ${formatActual(record.plannedAt)}  •  Logged ${formatActual(record.actualAt)}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         if (record.status != "ON_TIME") {
