@@ -37,6 +37,39 @@ data class ReminderReceipt(val taskId: Long, val plannedAt: Long)
 @Entity(tableName = "grace_receipts", primaryKeys = ["taskId", "plannedAt"])
 data class GraceReceipt(val taskId: Long, val plannedAt: Long)
 
+@Entity(
+    tableName = "activity_entries",
+    indices = [Index(value = ["localDate", "occurredAt"])]
+)
+data class ActivityEntry(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val kind: String,
+    val occurredAt: Long,
+    val capturedAt: Long = occurredAt,
+    val localDate: String,
+    val zoneId: String,
+    val caloriesKcal: Int? = null,
+    val note: String? = null
+)
+
+@Dao
+interface ActivityDao {
+    @Query("SELECT * FROM activity_entries WHERE localDate = :date ORDER BY occurredAt DESC, id DESC")
+    fun observeDate(date: String): Flow<List<ActivityEntry>>
+
+    @Insert
+    suspend fun insert(entry: ActivityEntry): Long
+
+    @Update
+    suspend fun update(entry: ActivityEntry): Int
+
+    @Query("DELETE FROM activity_entries WHERE id = :id")
+    suspend fun delete(id: Long): Int
+
+    @Query("SELECT * FROM activity_entries WHERE id = :id")
+    suspend fun find(id: Long): ActivityEntry?
+}
+
 @Dao
 interface RoutineDao {
     @Query("SELECT * FROM tasks WHERE active = 1 ORDER BY hour, minute, id")
@@ -94,11 +127,19 @@ interface RoutineDao {
     suspend fun pruneGraceReceipts(before: Long)
 }
 
-@Database(entities = [DailyTask::class, Completion::class, ReminderReceipt::class, GraceReceipt::class], version = 2)
+@Database(entities = [DailyTask::class, Completion::class, ReminderReceipt::class, GraceReceipt::class, ActivityEntry::class], version = 3)
 abstract class RoutineDatabase : RoomDatabase() {
     abstract fun dao(): RoutineDao
+    abstract fun activityDao(): ActivityDao
 
     companion object {
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS activity_entries (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, kind TEXT NOT NULL, occurredAt INTEGER NOT NULL, capturedAt INTEGER NOT NULL, localDate TEXT NOT NULL, zoneId TEXT NOT NULL, caloriesKcal INTEGER, note TEXT)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_activity_entries_localDate_occurredAt ON activity_entries (localDate, occurredAt)")
+            }
+        }
+
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE tasks ADD COLUMN createdDate TEXT NOT NULL DEFAULT ''")
@@ -120,9 +161,10 @@ abstract class RoutineDatabase : RoomDatabase() {
 class RoutineApp : Application() {
     val database by lazy {
         Room.databaseBuilder(this, RoutineDatabase::class.java, "routine.db")
-            .addMigrations(RoutineDatabase.MIGRATION_1_2).build()
+            .addMigrations(RoutineDatabase.MIGRATION_1_2, RoutineDatabase.MIGRATION_2_3).build()
     }
     val dao get() = database.dao()
+    val activityDao get() = database.activityDao()
     override fun onCreate() {
         super.onCreate()
         ReminderNotifications.createChannel(this)

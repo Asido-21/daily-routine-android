@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -51,6 +53,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -65,7 +68,7 @@ private enum class ThemeMode(val label: String, val detail: String) {
     AMOLED("AMOLED dark", "True black background")
 }
 
-private enum class Screen { TODAY, HISTORY, SETTINGS }
+private enum class Screen { TODAY, LOG, HISTORY, SETTINGS }
 
 class MainActivity : ComponentActivity() {
     private var reasonTarget by mutableStateOf<Pair<Long, String>?>(null)
@@ -162,6 +165,7 @@ private fun RoutineScreen(
     val context = LocalContext.current
     val app = context.applicationContext as RoutineApp
     val dao = app.dao
+    val activityDao = app.activityDao
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val allTasks by dao.observeAllTasks().collectAsStateWithLifecycle(initialValue = emptyList())
@@ -171,6 +175,9 @@ private fun RoutineScreen(
     val zone = ZoneId.systemDefault()
     val today = ScheduleRules.localDate(now, zone)
     val date = today.toString()
+    val todayActivityFlow = remember(date) { activityDao.observeDate(date) }
+    val loadedTodayActivities by todayActivityFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val todayActivities = loadedTodayActivities.filter { it.localDate == date }
     val byTask = history.filter { it.date == date }.associateBy { it.taskId }
     val streak = remember(allTasks, history, today, now, zone) {
         StreakRules.summarize(allTasks, history, today, now, zone)
@@ -181,6 +188,10 @@ private fun RoutineScreen(
     var editor by remember { mutableStateOf<DailyTask?>(null) }
     var archive by remember { mutableStateOf<DailyTask?>(null) }
     var reasonEditor by remember { mutableStateOf<Completion?>(null) }
+    var activityEditor by remember { mutableStateOf<ActivityEntry?>(null) }
+    var activityDelete by remember { mutableStateOf<ActivityEntry?>(null) }
+    val savingKinds = remember { mutableStateListOf<LogKind>() }
+    val lastQuickTap = remember { mutableMapOf<LogKind, Long>() }
     var didAutoPrompt by remember { mutableStateOf(false) }
     val savingTasks = remember { mutableStateListOf<Long>() }
     var exact by remember { mutableStateOf(AlarmScheduler.permitted(context)) }
@@ -216,8 +227,8 @@ private fun RoutineScreen(
             delay(10_000L)
         }
     }
-    LaunchedEffect(history, reasonTarget, reasonEditor) {
-        if (reasonEditor == null) {
+    LaunchedEffect(history, reasonTarget, reasonEditor, activityEditor, activityDelete, editor, archive) {
+        if (reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null) {
             val target = reasonTarget
             val requested = if (target == null) null else history.find {
                 it.taskId == target.first && it.date == target.second && it.status != "ON_TIME"
@@ -268,6 +279,41 @@ private fun RoutineScreen(
         }
     }
 
+    fun logActivity(kind: LogKind) {
+        val tapClock = SystemClock.elapsedRealtime()
+        val previousTap = lastQuickTap[kind]
+        if (savingKinds.contains(kind) || (previousTap != null && tapClock - previousTap < 1000L)) return
+        lastQuickTap[kind] = tapClock
+        savingKinds.add(kind)
+        // Capture the timestamp on the tap, before asynchronous database work begins.
+        val entry = ActivityRules.makeEntry(kind, System.currentTimeMillis(), ZoneId.systemDefault())
+        scope.launch {
+            val id = try {
+                activityDao.insert(entry)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar("Couldn't save activity. Try again.")
+                return@launch
+            } finally {
+                savingKinds.remove(kind)
+            }
+            val saved = entry.copy(id = id)
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            snackbar.currentSnackbarData?.dismiss()
+            val result = snackbar.showSnackbar(
+                message = "${kind.label} logged at ${activityTime(saved)}",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                activityDao.delete(id)
+                snackbar.showSnackbar("Activity log undone", duration = SnackbarDuration.Short)
+            }
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -275,6 +321,8 @@ private fun RoutineScreen(
             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                 NavigationBarItem(selected = screen == Screen.TODAY, onClick = { screen = Screen.TODAY },
                     icon = { Icon(Icons.Default.Home, contentDescription = null) }, label = { Text("Today") })
+                NavigationBarItem(selected = screen == Screen.LOG, onClick = { screen = Screen.LOG },
+                    icon = { Icon(Icons.Default.List, contentDescription = null) }, label = { Text("Log") })
                 NavigationBarItem(selected = screen == Screen.HISTORY, onClick = { screen = Screen.HISTORY },
                     icon = { Icon(Icons.Default.DateRange, contentDescription = null) }, label = { Text("History") })
                 NavigationBarItem(selected = screen == Screen.SETTINGS, onClick = { screen = Screen.SETTINGS },
@@ -304,6 +352,8 @@ private fun RoutineScreen(
                     Text("Today", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                 }
                 item { StreakCard(streak, progress, today) }
+                item { QuickLogOverview(todayActivities, ::logActivity, onOpenLog = { screen = Screen.LOG },
+                    isSaving = { savingKinds.contains(it) }) }
                 if (!exact || !notifications) item {
                     PermissionCard(exact, notifications, ::notificationSettings, ::exactSettings)
                 }
@@ -346,6 +396,9 @@ private fun RoutineScreen(
                     )
                 }
             }
+            Screen.LOG -> ActivityLogScreen(today = today, dao = activityDao, onLog = ::logActivity,
+                onEdit = { activityEditor = it }, onDelete = { activityDelete = it },
+                isSaving = { savingKinds.contains(it) }, modifier = Modifier.padding(padding))
             Screen.HISTORY -> HistoryScreen(history, onReason = { reasonEditor = it }, modifier = Modifier.padding(padding))
             Screen.SETTINGS -> SettingsScreen(themeMode, onThemeChange, exact, notifications,
                 ::exactSettings, ::notificationSettings, graceWarning, { enabled ->
@@ -401,6 +454,42 @@ private fun RoutineScreen(
                 snackbar.showSnackbar("Reason saved")
             }
         })
+    }
+    activityEditor?.let { entry ->
+        ActivityEntryEditor(entry, onDismiss = { activityEditor = null }, onSave = { changed ->
+            activityEditor = null
+            scope.launch {
+                if (activityDao.update(changed) == 1) {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar("Activity updated")
+                }
+            }
+        })
+    }
+    activityDelete?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { activityDelete = null },
+            title = { Text("Delete this activity?") },
+            text = {
+                val label = LogKind.fromStored(entry.kind)?.label ?: "Activity"
+                Text("$label at ${activityTime(entry)} will be removed from your log.")
+            },
+            dismissButton = { TextButton(onClick = { activityDelete = null }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = {
+                activityDelete = null
+                scope.launch {
+                    if (activityDao.delete(entry.id) == 1) {
+                        snackbar.currentSnackbarData?.dismiss()
+                        val result = snackbar.showSnackbar("Activity deleted", actionLabel = "Undo",
+                            duration = SnackbarDuration.Long)
+                        if (result == SnackbarResult.ActionPerformed) {
+                            activityDao.insert(entry)
+                            snackbar.showSnackbar("Activity restored")
+                        }
+                    }
+                }
+            }) { Text("Delete") } }
+        )
     }
 }
 
@@ -627,7 +716,7 @@ private fun SettingsScreen(
             Text("Stored locally on your phone. No account, analytics, or internet permission.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
-        item { Text("Daily Routine • 0.2.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Text("Daily Routine • 0.3.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
@@ -636,7 +725,7 @@ private fun HistoryScreen(history: List<Completion>, onReason: (Completion) -> U
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("History", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Text("Every recorded task, in one place.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Scheduled tasks, completion times, and reasons.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (history.isEmpty()) item {
             Text("No tasks logged yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
