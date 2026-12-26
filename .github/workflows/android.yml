@@ -58,7 +58,7 @@ jobs:
       - name: Remove signing material from runner
         if: always()
         run: rm -f "$RUNNER_TEMP/routine-signing.p12"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: github.event_name != 'pull_request'
         with:
           name: Daily-Routine-debug
