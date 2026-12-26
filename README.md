@@ -2,6 +2,40 @@
 
 An offline-only personal Android app, designed for one user on a Pixel 7 Pro. Kotlin, Jetpack Compose, Material 3 and Room. No Internet permission, cloud service, accounts or analytics.
 
+## Milestone 0.2 — Routine dashboard, accountability and settings
+
+- Three-tab Today / History / Settings navigation.
+- Explicit persistent System / Light / AMOLED-dark theme selection.
+- Two separate streaks: all tasks completed (including late) and all tasks completed on time. Best records and a seven-day snapshot.
+- Grace-period countdown with an optional reminder 5 minutes before the 30-minute window ends.
+- Late and skipped task prompts with preset reasons and an optional note. Notification actions record the actual time immediately; when a reason is needed, the reason prompt notification opens the app directly. Unanswered reasons remain in the dashboard.
+- Chronological completion history, including planned time, logging time, status and saved reasoning.
+- Subtle progress and completion animations, haptic feedback for on-time in-app completion.
+- Room 1→2 migration preserves existing task and completion records.
+- First durable signing configuration: stable APK signing for trusted branch builds.
+
+The streak is strict about punctuality but does not penalize a partially completed day until on-time completion becomes impossible. A late completion still counts toward the completion streak. Skipping breaks both. Removing an already-due task won't erase its current-day obligation. Adding a task doesn't retroactively affect previous dates. Dates with no eligible tasks do not count as streak days. A migration from 0.1 starts reliable streak tracking on the upgrade date because earlier task creation dates were not recorded.
+
+### First upgrade and signing
+
+The 0.1 preview used an ephemeral GitHub runner debug key. A new signing certificate normally cannot install as an update to that APK; **do not uninstall 0.1 if it has any records that you want to keep**. For a test-only install, you may uninstall 0.1 once, then install the first persistently signed build. Going forward, the private key must remain unchanged to preserve install-in-place updates.
+
+Run this once from the local project folder:
+```sh
+./scripts/setup-ci-signing.sh
+```
+This generates a private signing key and password if absent, stores them outside the repository under ~/.local/share/daily-routine-android, and uploads them to private GitHub Actions secrets. Keep an encrypted backup of both files; do not commit or rotate them between APK builds. Public branch builds use repository secrets only for trusted push/workflow-dispatch events. Pull requests run tests without publishing signed APKs.
+
+### 0.2 phone test
+
+1. Settings → Light, AMOLED dark, Follow device; exit and reopen to verify selection persists.
+2. Add a task 2 minutes ahead. Receive the first alert and use Done. Check History timestamp and progress.
+3. Skip a task from the app and from a notification. Save a preset and note. Confirm History displays them. Dismiss a reason and confirm it remains available in Today.
+4. For a late completion, create a task 31 minutes in the past, then Done; verify reason request and late status.
+5. Let a task remain unfinished for 25 minutes with Protect my streak enabled; expect a warning around the last five minutes, unless Android throttles the alarm. Complete another task before the warning to verify no extra nudge.
+6. Test reboot while a task is pending, then unlock the device. Test editing and removing reminders again after the upgrade.
+7. Complete every task on time across two dates to check both streaks. Mark one late to break the punctuality streak while retaining the completion streak.
+
 ## Milestone 0.1 — Daily tasks and exact reminders
 
 - Add, edit and remove repeating daily tasks with a time.
@@ -12,7 +46,7 @@ An offline-only personal Android app, designed for one user on a Pixel 7 Pro. Ko
 - Reschedule after reboot (after first device unlock), app update, clock/time-zone change and exact-alarm permission grant.
 - Catch an unsent reminder up within 30 minutes after its original scheduled time. Do not repeatedly send it on app restart.
 
-This milestone intentionally doesn't request calendar permission, prompt for reasons, or implement the quick logger, weekly statistics or export.
+The initial milestone intentionally did not request calendar permission, prompt for reasons, or implement the quick logger, weekly statistics or export.
 
 ## Build the APK
 
@@ -31,7 +65,7 @@ The signed debug APK is at `app/build/outputs/apk/debug/app-debug.apk`. It can b
 
 ### GitHub Actions
 
-Pushing to main runs the unit tests and builds a debug APK. To download it, open **Actions** → the successful Android build → **Daily-Routine-debug** artifact, extract the APK, and transfer it to the phone. GitHub-hosted runs can use different debug keys; for reliable upgrades, configure a permanent private signing key before collecting valuable data. Never commit the keystore or its password.
+Pushing to main runs the unit tests and builds a debug APK. To download it, open **Actions** → the successful Android build → **Daily-Routine-debug** artifact, extract the APK, and transfer it to the phone. Version 0.2 and later publish only from trusted branch builds with a configured persistent private signing key. Keep the signing key secure for updates; never commit the keystore or its password.
 
 ## Phone-test checklist
 
@@ -59,8 +93,8 @@ Android controls notification delivery (permission, channel controls, DND, force
 
 ## Roadmap
 
-- 0.2: Reason presets/notes, late and skipped history; harden reminder behavior after phone feedback.
+- 0.2: Settings/theme selection, dashboard, streaks, grace warning, reason presets/notes, and history. Phone testing pending.
 - 0.3: One-tap wake/brush/meal log and optional calories.
 - 0.4: Calendar Provider read-only conflict handling.
 - 0.5: Weekly on-time percentage, average delay, top reasons and CSV/JSON export.
-- 1.0: Theme selection, device testing, durable signing and release.
+- 1.0: Device testing, final polish and release.

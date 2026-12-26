@@ -1,7 +1,7 @@
 name: Android build
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**", "fix/**"]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -37,9 +37,29 @@ jobs:
           set -o pipefail
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0"
           printf 'sdk.dir=%s\n' "$SDK_ROOT" > local.properties
+      - name: Restore persistent signing key for trusted branch builds
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          STORE_B64: ${{ secrets.ROUTINE_SIGNING_STORE }}
+          STORE_PASSWORD: ${{ secrets.ROUTINE_SIGNING_PASSWORD }}
+        run: |
+          if [[ -z "$STORE_B64" || -z "$STORE_PASSWORD" ]]; then
+            echo "::error::Set up persistent signing secrets before publishing a test APK."
+            exit 1
+          fi
+          umask 077
+          echo "$STORE_B64" | base64 --decode > "$RUNNER_TEMP/routine-signing.p12"
+          echo "ROUTINE_KEYSTORE_PATH=$RUNNER_TEMP/routine-signing.p12" >> "$GITHUB_ENV"
       - name: Run tests and build APK
+        env:
+          ROUTINE_KEYSTORE_PASSWORD: ${{ secrets.ROUTINE_SIGNING_PASSWORD }}
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+      - name: Remove signing material from runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/routine-signing.p12"
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: Daily-Routine-debug
           path: app/build/outputs/apk/debug/app-debug.apk
