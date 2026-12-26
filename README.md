@@ -2,6 +2,20 @@
 
 An offline-only personal Android app, designed for one user on a Pixel 7 Pro. Kotlin, Jetpack Compose, Material 3 and Room. No Internet permission, cloud service, accounts or analytics.
 
+## Milestone 0.4 — Interactive progress, calendar conflicts and prayers
+
+- Progress tab: contribution-style heatmap with 13-week and one-year views, horizontally scrollable 48dp date cells, selected-day details, task status, reasons, and activity timestamps. All previous completion history remains accessible.
+- Separate Tasks (punctuality) and Prayers (logged completion) heatmaps and streaks; prayer logging does not alter scheduled-task punctuality.
+- Daily prayers on Today and Log: Fajr, Dhuhr, Asr, Maghrib, Isha; on Fridays Jumu’ah automatically replaces Dhuhr using the device's local date. Tap once to save the current time; tap a checked prayer to correct it. One entry per prayer per date, including when editing or restoring entries. This is manual logging, not a calculated prayer timetable.
+- The prayer heatmap starts at the first recorded prayer; empty dates before that are not treated as missed. Incomplete current days retain the previous full-day streak until the day ends.
+- Settings → Device calendar: optional Android Calendar Provider read access only. Google Calendar events must already be synced to the phone. No account login, network connection or calendar write permissions.
+- Timed busy events overlapping a task's planned time or 30-minute grace window offer a conflict prompt in Today and at reminder time. All-day, free, canceled and declined events do not count as conflicts.
+- Postpone for today only, to a suggested or custom free time later on the same date, or skip and provide a reason. Original planned time is retained; punctuality uses the revised time. The recurring time remains the same tomorrow.
+- Calendar titles appear inside the app only; notifications say that a busy event overlaps, without revealing the event title. If calendar permission is unavailable, normal reminders continue.
+- Room 3→4 migration preserves existing records, adds occurrence-level postponements and the original planned time. Prayer entries reuse the existing activity table.
+
+See the [phase 4 device-test checklist](docs/usability-review.md#device-test-acceptance-checks-for-phase-4).
+
 ## Milestone 0.3 — One-tap activity logger
 
 - From Today, tap Wake, Brush, or Meal once to save the current local timestamp, with immediate confirmation and Undo.
@@ -114,12 +128,12 @@ Android controls notification delivery (permission, channel controls, DND, force
 - Removing a task archives it and retains its previous completion records.
 - Room tracks times as epoch milliseconds and task occurrences using local calendar dates. Scheduling recalculates against the device time zone rather than adding 24 hours.
 - No cloud backup is enabled. Export and backup are later milestones.
-- No Google Calendar permissions are requested until the read-only calendar milestone.
+- Calendar access is opt-in and read-only from 0.4 onward.
 
 ## Roadmap
 
 - 0.2: Settings/theme selection, dashboard, streaks, grace warning, reason presets/notes, and history. Phone testing pending.
 - 0.3: One-tap wake/brush/meal activity log, optional calories/notes, timeline, corrections and undo. Phone testing pending.
-- 0.4: Calendar Provider read-only conflict handling.
+- 0.4: Interactive progress heatmaps, daily prayer log, and Calendar Provider read-only conflict handling. Phone testing pending.
 - 0.5: Weekly on-time percentage, average delay, top reasons and CSV/JSON export.
 - 1.0: Device testing, final polish and release.

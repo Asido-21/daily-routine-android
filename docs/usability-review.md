@@ -43,3 +43,16 @@ Use these checks before treating a feature branch as a phone-tested release. Thi
 - Switch theme, enlarge system text, and try TalkBack; check labels, tab order, status and action clarity.
 - Reinstall/update with stable signing; prior task history, reasons, streak records and themes must remain.
 - Do not merge a feature branch until CI passes and device feedback is captured.
+
+
+## Device-test acceptance checks for phase 4
+
+- Open Progress, swipe the heatmap sideways, switch between 13 weeks and one year, select several dates, and confirm the selection, status legend and actual records agree. Test both themes and TalkBack.
+- Switch Tasks ↔ Prayers; task punctuality and prayer completion are independent. Check a pre-tracking date shows no data, not an invented failure.
+- Tap a prayer, confirm the recorded time and 1/5 count; rapid double tap must not create a duplicate. Tap the checked prayer to edit; delete or undo through Log. Correct Dhuhr/Jumu’ah to a different Friday/non-Friday date and verify the automatic label. Check a duplicate date edit is rejected.
+- Friday shows Fajr, Jumu’ah, Asr, Maghrib, Isha; other days show Dhuhr instead of Jumu’ah. No timezone or location-based prayer schedule is calculated.
+- Keep calendar checking off; tasks and notifications still work. Enable it in Settings and allow read access. Ensure actual events are synced into the device calendar.
+- Add a timed busy test event intersecting the task time or the next 30 minutes. Confirm Today shows the conflict and the reminder offers Postpone/Skip. An event ending at the planned time or starting at the exact grace deadline does not overlap. An all-day or free event should not block the task.
+- Select Postpone; validate a suggested free time, reject a busy/past time, confirm the card and reminder update. After postponing, reboot/unlock and verify the new reminder fires; tomorrow returns to the usual time.
+- Confirm a completion after postponement shows both times in Progress/History, with status based on the revised time. Skip and check the reason prompt; grant/revoke calendar permission and confirm normal reminders still work.
+- Update over v0.3 using the same signing key; confirm old tasks, activities, notes, and settings remain. Full Android build and phone testing are required before treating the branch as a release.
