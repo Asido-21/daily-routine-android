@@ -2,6 +2,31 @@
 
 An offline-only personal Android app, designed for one user on a Pixel 7 Pro. Kotlin, Jetpack Compose, Material 3 and Room. No Internet permission, cloud service, accounts or analytics.
 
+## Milestone 0.3 — One-tap activity logger
+
+- From Today, tap Wake, Brush, or Meal once to save the current local timestamp, with immediate confirmation and Undo.
+- The Log tab contains specific Breakfast, Lunch, Dinner and Snack buttons, a date-selectable timeline, and recent entry times.
+- Meals do not require calorie information. Add a whole-number kcal value or optional note later, or leave it blank.
+- Edit a log's category, actual date/time, calories or note. The exact original capture timestamp is retained even if the occurrence time is corrected.
+- Confirm before deleting; a short-lived Undo action restores the entry.
+- Repeated events are allowed, but rapid duplicate taps are debounced.
+- Logged meal calorie totals include only values explicitly entered by the user; no target or advice is implied.
+- Existing scheduled-task streaks and logs are unchanged and remain separate from activity entries.
+- Room migration 2→3 adds the activity table and date/time index without altering task history.
+- The GitHub artifact upload action is upgraded to v7.0.2 (Node.js 24 runtime). Older workflow-run annotations remain in GitHub history.
+- Review each new interface against [the usability rubric](docs/usability-review.md), based on Shneiderman's eight golden rules and Nielsen's ten usability heuristics.
+
+### Test build workflow
+
+Push the current feature branch, then run:
+```bash
+git push -u origin "$(git branch --show-current)"
+./scripts/download-build.sh
+```
+The script selects the push workflow for the exact local commit, waits for CI, then downloads the APK into a versioned Downloads directory. The signing secrets configured for v0.2 must be retained. Do not regenerate signing keys between builds.
+
+See the [phase 3 device-test checklist](docs/usability-review.md#device-test-acceptance-checks-for-phase-3).
+
 ## Milestone 0.2 — Routine dashboard, accountability and settings
 
 - Three-tab Today / History / Settings navigation.
@@ -94,7 +119,7 @@ Android controls notification delivery (permission, channel controls, DND, force
 ## Roadmap
 
 - 0.2: Settings/theme selection, dashboard, streaks, grace warning, reason presets/notes, and history. Phone testing pending.
-- 0.3: One-tap wake/brush/meal log and optional calories.
+- 0.3: One-tap wake/brush/meal activity log, optional calories/notes, timeline, corrections and undo. Phone testing pending.
 - 0.4: Calendar Provider read-only conflict handling.
 - 0.5: Weekly on-time percentage, average delay, top reasons and CSV/JSON export.
 - 1.0: Device testing, final polish and release.
