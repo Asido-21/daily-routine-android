@@ -7,6 +7,10 @@ import java.time.ZoneId
 object ScheduleRules {
     const val GRACE_MINUTES = 30L
     const val GRACE_MS = GRACE_MINUTES * 60_000L
+    const val WARNING_OFFSET_MS = 25L * 60_000L
+
+    fun warningEligible(now: Long, plannedAt: Long): Boolean =
+        now >= plannedAt + WARNING_OFFSET_MS && now <= plannedAt + GRACE_MS
 
     fun plannedAt(date: LocalDate, hour: Int, minute: Int, zone: ZoneId): Long =
         date.atTime(hour, minute).atZone(zone).toInstant().toEpochMilli()

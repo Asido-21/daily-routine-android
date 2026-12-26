@@ -26,11 +26,22 @@ import java.time.format.DateTimeFormatter
 import java.time.Instant
 
 private const val ALARM = "com.asido21.dailyroutine.ALARM"
+private const val GRACE_WARNING = "com.asido21.dailyroutine.GRACE_WARNING"
 private const val DONE = "com.asido21.dailyroutine.DONE"
 private const val SKIP = "com.asido21.dailyroutine.SKIP"
 private const val TASK_ID = "task_id"
 private const val DATE = "date"
 private const val PLANNED = "planned"
+
+object ReminderPreferences {
+    private const val FILE = "routine_reminders"
+    private const val KEY = "grace_warning"
+    fun graceWarning(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY, true)
+    fun setGraceWarning(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY, enabled).apply()
+    }
+}
 
 object AlarmScheduler {
     private val mutex = Mutex()
@@ -38,10 +49,11 @@ object AlarmScheduler {
         Build.VERSION.SDK_INT < 31 ||
             context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
 
-    private fun pending(context: Context, id: Long, date: String = "", planned: Long = 0): PendingIntent {
+    private fun pending(context: Context, id: Long, date: String = "", planned: Long = 0,
+                        warning: Boolean = false): PendingIntent {
         val intent = Intent(context, ReminderReceiver::class.java).apply {
-            action = ALARM
-            data = Uri.parse("routine://alarm/$id")
+            action = if (warning) GRACE_WARNING else ALARM
+            data = Uri.parse(if (warning) "routine://warning/$id" else "routine://alarm/$id")
             putExtra(TASK_ID, id)
             putExtra(DATE, date)
             putExtra(PLANNED, planned)
@@ -51,22 +63,28 @@ object AlarmScheduler {
     }
 
     fun cancel(context: Context, id: Long) {
-        context.getSystemService(AlarmManager::class.java).cancel(pending(context, id))
+        val manager = context.getSystemService(AlarmManager::class.java)
+        manager.cancel(pending(context, id))
+        manager.cancel(pending(context, id, warning = true))
     }
 
     suspend fun rescheduleAll(context: Context) = mutex.withLock {
         val dao = (context.applicationContext as RoutineApp).dao
-        dao.pruneReceipts(System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000)
+        val cutoff = System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000
+        dao.pruneReceipts(cutoff)
+        dao.pruneGraceReceipts(cutoff)
         dao.activeTasks().forEach { scheduleLocked(context, it) }
     }
 
-    suspend fun schedule(context: Context, id: Long, handledDate: String? = null) = mutex.withLock {
+    suspend fun schedule(context: Context, id: Long, handledDate: String? = null,
+                         handledWarningDate: String? = null) = mutex.withLock {
         val task = (context.applicationContext as RoutineApp).dao.task(id)
         if (task == null || !task.active) cancel(context, id)
-        else scheduleLocked(context, task, handledDate)
+        else scheduleLocked(context, task, handledDate, handledWarningDate)
     }
 
-    private suspend fun scheduleLocked(context: Context, task: DailyTask, handledDate: String? = null) {
+    private suspend fun scheduleLocked(context: Context, task: DailyTask, handledDate: String? = null,
+                                       handledWarningDate: String? = null) {
         val manager = context.getSystemService(AlarmManager::class.java)
         if (!permitted(context)) {
             cancel(context, task.id)
@@ -87,6 +105,17 @@ object AlarmScheduler {
             manager.setExactAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP, maxOf(planned, now + 1000L), intent
             )
+            if (!ReminderPreferences.graceWarning(context)) {
+                manager.cancel(pending(context, task.id, warning = true))
+            } else {
+                val warningHandled = handledWarningDate == today.toString() ||
+                    dao.completion(task.id, today.toString()) != null || dao.warned(task.id, todayPlan)
+                val warningDate = ScheduleRules.nextDate(now, task.hour, task.minute, zone, warningHandled)
+                val warningPlan = ScheduleRules.plannedAt(warningDate, task.hour, task.minute, zone)
+                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,
+                    maxOf(warningPlan + ScheduleRules.WARNING_OFFSET_MS, now + 1000L),
+                    pending(context, task.id, warningDate.toString(), warningPlan, warning = true))
+            }
         } catch (exception: SecurityException) {
             Log.w("RoutineAlarm", "Exact alarm permission was revoked", exception)
         }
@@ -95,10 +124,15 @@ object AlarmScheduler {
 
 object ReminderNotifications {
     private const val CHANNEL = "daily_tasks"
+    private const val REASON_CHANNEL = "reason_requests"
     fun createChannel(context: Context) {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Daily task reminders", NotificationManager.IMPORTANCE_HIGH)
                 .apply { description = "Time to complete your scheduled daily task" }
+        )
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(REASON_CHANNEL, "Reason prompts", NotificationManager.IMPORTANCE_LOW)
+                .apply { description = "Add context to skipped or late tasks" }
         )
     }
 
@@ -124,7 +158,7 @@ object ReminderNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    fun show(context: Context, task: DailyTask, date: String, planned: Long): Boolean {
+    fun show(context: Context, task: DailyTask, date: String, planned: Long, warning: Boolean = false): Boolean {
         if (!permitted(context)) return false
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -133,8 +167,9 @@ object ReminderNotifications {
             .format(DateTimeFormatter.ofPattern("HH:mm"))
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_reminder)
-            .setContentTitle(task.name)
-            .setContentText("Scheduled $time • 30-minute grace period")
+            .setContentTitle(if (warning) "Streak at risk: ${task.name}" else task.name)
+            .setContentText(if (warning) "5 minutes or less to stay on time • scheduled $time"
+                else "Scheduled $time • 30-minute grace period")
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -153,26 +188,56 @@ object ReminderNotifications {
         }
     }
 
+    fun showReasonRequest(context: Context, completion: Completion) {
+        if (!permitted(context)) return
+        val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java).apply {
+            data = Uri.parse("routine://reason/${completion.taskId}/${completion.date}")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }, PendingIntent.FLAG_IMMUTABLE)
+        val detail = if (completion.status == "SKIPPED") "Skipped" else "Finished late"
+        val notification = NotificationCompat.Builder(context, REASON_CHANNEL)
+            .setSmallIcon(R.drawable.ic_reminder)
+            .setContentTitle("Add a reason: ${completion.taskName}")
+            .setContentText("$detail • tap to add context")
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .addAction(0, "Add reason", open)
+            .build()
+        try {
+            context.getSystemService(NotificationManager::class.java)
+                .notify(tag(completion.taskId, completion.date), 1, notification)
+        } catch (exception: SecurityException) {
+            Log.w("RoutineAlarm", "Reason notification permission was revoked", exception)
+        }
+    }
+
     fun cancel(context: Context, id: Long, date: String) {
         context.getSystemService(NotificationManager::class.java).cancel(tag(id, date), 1)
     }
 }
 
 suspend fun recordCompletion(
-    context: Context, task: DailyTask, date: String, planned: Long, skipped: Boolean
-) {
+    context: Context, task: DailyTask, date: String, planned: Long, skipped: Boolean,
+    requestReasonNotification: Boolean = false
+): Completion? {
     val actual = System.currentTimeMillis()
-    (context.applicationContext as RoutineApp).dao.record(
-        Completion(task.id, date, task.name, planned, actual, ScheduleRules.status(planned, actual, skipped))
-    )
+    val dao = (context.applicationContext as RoutineApp).dao
+    val status = ScheduleRules.status(planned, actual, skipped)
+    dao.record(Completion(task.id, date, task.name, planned, actual, status, reasonPending = status != "ON_TIME"))
+    val saved = dao.completion(task.id, date)
     ReminderNotifications.cancel(context, task.id, date)
+    if (requestReasonNotification && saved?.reasonPending == true) {
+        ReminderNotifications.showReasonRequest(context, saved)
+    }
     AlarmScheduler.schedule(context, task.id)
+    return saved
 }
 
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val type = intent.action
-        if (type !in listOf(ALARM, DONE, SKIP)) return
+        if (type !in listOf(ALARM, GRACE_WARNING, DONE, SKIP)) return
         val id = intent.getLongExtra(TASK_ID, -1)
         val date = intent.getStringExtra(DATE) ?: return
         val planned = intent.getLongExtra(PLANNED, -1)
@@ -197,7 +262,21 @@ class ReminderReceiver : BroadcastReceiver() {
                         }
                         AlarmScheduler.schedule(context, id, date)
                     }
-                    DONE, SKIP -> recordCompletion(context, task, date, planned, type == SKIP)
+                    GRACE_WARNING -> {
+                        val currentPlan = ScheduleRules.plannedAt(localDate, task.hour, task.minute, ZoneId.systemDefault())
+                        if (planned != currentPlan || !ReminderPreferences.graceWarning(context)) {
+                            AlarmScheduler.schedule(context, id)
+                            return@launch
+                        }
+                        val now = System.currentTimeMillis()
+                        if (ScheduleRules.warningEligible(now, planned) && dao.completion(id, date) == null &&
+                            !dao.warned(id, planned)) {
+                            if (ReminderNotifications.show(context, task, date, planned, warning = true))
+                                dao.markWarned(GraceReceipt(id, planned))
+                        }
+                        AlarmScheduler.schedule(context, id, handledWarningDate = date)
+                    }
+                    DONE, SKIP -> recordCompletion(context, task, date, planned, type == SKIP, requestReasonNotification = true)
                 }
             } catch (exception: Exception) {
                 Log.e("RoutineAlarm", "Unable to process reminder", exception)

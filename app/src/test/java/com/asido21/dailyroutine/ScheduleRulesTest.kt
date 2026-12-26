@@ -18,6 +18,13 @@ class ScheduleRulesTest {
     @Test fun doneAfterGraceIsLate() {
         assertEquals("LATE", ScheduleRules.status(planned, planned + 30 * 60_000L + 1, false))
     }
+    @Test fun warningOnlyWithinLastFiveMinutes() {
+        assertEquals(false, ScheduleRules.warningEligible(planned + 24 * 60_000L, planned))
+        assertEquals(true, ScheduleRules.warningEligible(planned + 25 * 60_000L, planned))
+        assertEquals(true, ScheduleRules.warningEligible(planned + 30 * 60_000L, planned))
+        assertEquals(false, ScheduleRules.warningEligible(planned + 31 * 60_000L, planned))
+    }
+
     @Test fun skipAlwaysWins() {
         assertEquals("SKIPPED", ScheduleRules.status(planned, planned + 90 * 60_000L, true))
     }

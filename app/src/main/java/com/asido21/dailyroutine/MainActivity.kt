@@ -3,6 +3,7 @@ package com.asido21.dailyroutine
 import android.Manifest
 import android.app.TimePickerDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,19 +13,40 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,27 +59,86 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+private enum class ThemeMode(val label: String, val detail: String) {
+    SYSTEM("Follow device", "Automatically match Android's theme"),
+    LIGHT("Light", "Clean, neutral surface"),
+    AMOLED("AMOLED dark", "True black background")
+}
+
+private enum class Screen { TODAY, HISTORY, SETTINGS }
+
 class MainActivity : ComponentActivity() {
+    private var reasonTarget by mutableStateOf<Pair<Long, String>?>(null)
+
+    private fun readReasonTarget(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme != "routine" || uri.host != "reason") return
+        val parts = uri.pathSegments
+        val id = parts.getOrNull(0)?.toLongOrNull() ?: return
+        val date = parts.getOrNull(1) ?: return
+        reasonTarget = id to date
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { RoutineTheme { RoutineScreen() } }
+        readReasonTarget(intent)
+        val preferences = getSharedPreferences("routine_ui", MODE_PRIVATE)
+        setContent {
+            var themeMode by remember {
+                mutableStateOf(runCatching {
+                    ThemeMode.valueOf(preferences.getString("theme", ThemeMode.SYSTEM.name)!!)
+                }.getOrDefault(ThemeMode.SYSTEM))
+            }
+            val dark = themeMode == ThemeMode.AMOLED ||
+                (themeMode == ThemeMode.SYSTEM && isSystemInDarkTheme())
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            RoutineTheme(dark) {
+                RoutineScreen(
+                    themeMode = themeMode,
+                    onThemeChange = {
+                        themeMode = it
+                        preferences.edit().putString("theme", it.name).apply()
+                    },
+                    reasonTarget = reasonTarget,
+                    onReasonTargetHandled = { reasonTarget = null }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readReasonTarget(intent)
     }
 }
 
 @Composable
-private fun RoutineTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+private fun RoutineTheme(dark: Boolean, content: @Composable () -> Unit) {
     val palette = if (dark) darkColorScheme(
-        primary = Color(0xFF9AE1BB), onPrimary = Color(0xFF003822),
+        primary = Color(0xFFA7E6BD), onPrimary = Color(0xFF073B25),
+        primaryContainer = Color(0xFF122D20), onPrimaryContainer = Color(0xFFB7E8C7),
+        secondary = Color(0xFFE3BE7D), secondaryContainer = Color(0xFF352B1B),
+        onSecondaryContainer = Color(0xFFF5D49A),
         background = Color.Black, surface = Color.Black,
-        surfaceContainer = Color(0xFF131A15), surfaceContainerHigh = Color(0xFF202722),
-        onSurface = Color(0xFFE4EBE4), onSurfaceVariant = Color(0xFFB9C6BB)
+        surfaceContainer = Color(0xFF121613), surfaceContainerHigh = Color(0xFF1C221E),
+        onSurface = Color(0xFFE8EDE9), onSurfaceVariant = Color(0xFFA3B0A7),
+        outlineVariant = Color(0xFF303C34)
     ) else lightColorScheme(
-        primary = Color(0xFF176B4F), onPrimary = Color.White,
-        background = Color(0xFFF7F9F6), surface = Color(0xFFF7F9F6),
-        surfaceContainer = Color(0xFFE7EEE8), surfaceContainerHigh = Color(0xFFDDE7DD),
-        onSurface = Color(0xFF17231B), onSurfaceVariant = Color(0xFF536357)
+        primary = Color(0xFF21694A), onPrimary = Color.White,
+        primaryContainer = Color(0xFFD5EFDE), onPrimaryContainer = Color(0xFF113C28),
+        secondary = Color(0xFF815612), secondaryContainer = Color(0xFFFFE6BA),
+        onSecondaryContainer = Color(0xFF5A3A09),
+        background = Color(0xFFF7F8F5), surface = Color(0xFFF7F8F5),
+        surfaceContainer = Color.White, surfaceContainerHigh = Color(0xFFE8EDE8),
+        onSurface = Color(0xFF17231B), onSurfaceVariant = Color(0xFF536357),
+        outlineVariant = Color(0xFFD5E0D7)
     )
     MaterialTheme(colorScheme = palette, content = content)
 }
@@ -66,24 +147,45 @@ private fun formatTime(hour: Int, minute: Int) = String.format(Locale.ROOT, "%02
 private fun formatActual(epoch: Long): String =
     Instant.ofEpochMilli(epoch).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
 
+private fun remaining(ms: Long): String {
+    val minutes = (maxOf(ms, 0) + 59_999L) / 60_000L
+    return if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes}m"
+}
+
 @Composable
-private fun RoutineScreen() {
+private fun RoutineScreen(
+    themeMode: ThemeMode,
+    onThemeChange: (ThemeMode) -> Unit,
+    reasonTarget: Pair<Long, String>?,
+    onReasonTargetHandled: () -> Unit
+) {
     val context = LocalContext.current
     val app = context.applicationContext as RoutineApp
     val dao = app.dao
     val scope = rememberCoroutineScope()
-    val tasks by dao.observeTasks().collectAsStateWithLifecycle(initialValue = emptyList())
+    val haptic = LocalHapticFeedback.current
+    val allTasks by dao.observeAllTasks().collectAsStateWithLifecycle(initialValue = emptyList())
+    val history by dao.observeHistory().collectAsStateWithLifecycle(initialValue = emptyList())
+    val tasks = allTasks.filter { it.active }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val today = ScheduleRules.localDate(now, ZoneId.systemDefault())
+    val zone = ZoneId.systemDefault()
+    val today = ScheduleRules.localDate(now, zone)
     val date = today.toString()
-    val completionFlow = remember(date) { dao.observeCompletions(date) }
-    val completions by completionFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val byTask = completions.filter { it.date == date }.associateBy { it.taskId }
+    val byTask = history.filter { it.date == date }.associateBy { it.taskId }
+    val streak = remember(allTasks, history, today, now, zone) {
+        StreakRules.summarize(allTasks, history, today, now, zone)
+    }
+    val progress = streak.days.last()
+    val pendingReasons = history.filter { it.reasonPending }
+    var screen by remember { mutableStateOf(Screen.TODAY) }
     var editor by remember { mutableStateOf<DailyTask?>(null) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
     var archive by remember { mutableStateOf<DailyTask?>(null) }
+    var reasonEditor by remember { mutableStateOf<Completion?>(null) }
+    var didAutoPrompt by remember { mutableStateOf(false) }
+    val savingTasks = remember { mutableStateListOf<Long>() }
     var exact by remember { mutableStateOf(AlarmScheduler.permitted(context)) }
     var notifications by remember { mutableStateOf(ReminderNotifications.permitted(context)) }
+    var graceWarning by remember { mutableStateOf(ReminderPreferences.graceWarning(context)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val snackbar = remember { SnackbarHostState() }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -91,10 +193,43 @@ private fun RoutineScreen() {
         scope.launch { AlarmScheduler.rescheduleAll(context) }
     }
 
+    fun notificationSettings() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+        }
+    }
+
+    fun exactSettings() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                Uri.parse("package:${context.packageName}")))
+        }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             now = System.currentTimeMillis()
             delay(10_000L)
+        }
+    }
+    LaunchedEffect(history, reasonTarget, reasonEditor) {
+        if (reasonEditor == null) {
+            val target = reasonTarget
+            val requested = if (target == null) null else history.find {
+                it.taskId == target.first && it.date == target.second && it.status != "ON_TIME"
+            }
+            if (requested != null) {
+                reasonEditor = requested
+                didAutoPrompt = true
+                onReasonTargetHandled()
+            } else if (!didAutoPrompt && pendingReasons.isNotEmpty() && target == null) {
+                reasonEditor = pendingReasons.first()
+                didAutoPrompt = true
+            }
         }
     }
     DisposableEffect(lifecycle, context) {
@@ -109,116 +244,129 @@ private fun RoutineScreen() {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(statusMessage) {
-        statusMessage?.let { snackbar.showSnackbar(it); statusMessage = null }
+
+    fun record(task: DailyTask, skipped: Boolean) {
+        if (savingTasks.contains(task.id)) return
+        savingTasks.add(task.id)
+        scope.launch {
+            try {
+                val stamp = LocalDate.now()
+                val planned = ScheduleRules.plannedAt(stamp, task.hour, task.minute, ZoneId.systemDefault())
+                val saved = recordCompletion(context, task, stamp.toString(), planned, skipped)
+                if (saved != null) {
+                    if (saved.reasonPending) {
+                        didAutoPrompt = true
+                        reasonEditor = saved
+                    } else {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        snackbar.showSnackbar("Task completed on time")
+                    }
+                }
+            } finally {
+                savingTasks.remove(task.id)
+            }
+        }
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                NavigationBarItem(selected = screen == Screen.TODAY, onClick = { screen = Screen.TODAY },
+                    icon = { Icon(Icons.Default.Home, contentDescription = null) }, label = { Text("Today") })
+                NavigationBarItem(selected = screen == Screen.HISTORY, onClick = { screen = Screen.HISTORY },
+                    icon = { Icon(Icons.Default.DateRange, contentDescription = null) }, label = { Text("History") })
+                NavigationBarItem(selected = screen == Screen.SETTINGS, onClick = { screen = Screen.SETTINGS },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = null) }, label = { Text("Settings") })
+            }
+        },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
+            if (screen == Screen.TODAY) ExtendedFloatingActionButton(
                 onClick = {
                     val time = java.time.LocalTime.now().plusMinutes(2)
                     editor = DailyTask(name = "", hour = time.hour, minute = time.minute)
                 },
-                text = { Text("Add task") },
-                icon = { Text("+", style = MaterialTheme.typography.headlineSmall) }
+                icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                text = { Text("Add task") }
             )
         }
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 100.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Text(today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")),
-                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.height(5.dp))
-                Text("Daily Routine", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                val handled = tasks.count { byTask[it.id] != null }
-                Text("$handled of ${tasks.size} tasks logged today",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(12.dp))
-                LinearProgressIndicator(
-                    progress = { if (tasks.isEmpty()) 0f else handled.toFloat() / tasks.size },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            if (!exact || !notifications) {
+        when (screen) {
+            Screen.TODAY -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 92.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 item {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Enable reminders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            if (!notifications) {
-                                Text("Allow notifications so reminders appear on time.")
-                                OutlinedButton(onClick = {
-                                    if (Build.VERSION.SDK_INT >= 33 &&
-                                        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    } else {
-                                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                                    }
-                                }) { Text("Notification settings") }
+                    Text(today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")),
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text("Today", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                }
+                item { StreakCard(streak, progress, today) }
+                if (!exact || !notifications) item {
+                    PermissionCard(exact, notifications, ::notificationSettings, ::exactSettings)
+                }
+                if (pendingReasons.isNotEmpty()) item {
+                    ElevatedCard(onClick = { reasonEditor = pendingReasons.first() }) {
+                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Add context", fontWeight = FontWeight.SemiBold)
+                                Text("${pendingReasons.size} skipped or late task${if (pendingReasons.size == 1) "" else "s"} need a reason",
+                                    style = MaterialTheme.typography.bodySmall)
                             }
-                            if (!exact && Build.VERSION.SDK_INT >= 31) {
-                                Text("Allow exact alarms for precisely timed reminders.")
-                                OutlinedButton(onClick = {
-                                    context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                                        Uri.parse("package:${context.packageName}")))
-                                }) { Text("Exact alarm settings") }
-                            }
+                            Text("Review", color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
-            }
-            item {
-                Text("Today's tasks", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            }
-            if (tasks.isEmpty()) item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                    Column(Modifier.padding(20.dp)) {
-                        Text("No tasks yet", style = MaterialTheme.typography.titleMedium)
-                        Text("Add a repeating task for any time of day.",
+                item { NextTask(tasks, byTask, now, today) }
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Your routine", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f))
+                        Text("${progress.logged}/${progress.required} logged", style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-            }
-            items(tasks, key = { it.id }) { task ->
-                val completed = byTask[task.id]
-                TaskCard(task, completed, now, today,
-                    onEdit = { editor = task },
-                    onArchive = { archive = task },
-                    onRecord = { skipped ->
-                        scope.launch {
-                            val stamp = LocalDate.now()
-                            val planned = ScheduleRules.plannedAt(stamp, task.hour, task.minute, ZoneId.systemDefault())
-                            recordCompletion(context, task, stamp.toString(), planned, skipped)
-                            statusMessage = if (skipped) "Task skipped" else "Task logged"
+                if (tasks.isEmpty()) item {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                        Column(Modifier.padding(20.dp)) {
+                            Text("Start your routine", style = MaterialTheme.typography.titleMedium)
+                            Text("Add your first repeating task using the button below.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                )
+                }
+                items(tasks, key = { it.id }) { task ->
+                    TaskCard(task, byTask[task.id], now, today, savingTasks.contains(task.id),
+                        onEdit = { editor = task },
+                        onArchive = { archive = task },
+                        onRecord = { record(task, it) },
+                        onReason = { byTask[task.id]?.let { reasonEditor = it } }
+                    )
+                }
             }
-            item {
-                Text("Daily tasks • 30-minute grace period • Data stays on this device",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            Screen.HISTORY -> HistoryScreen(history, onReason = { reasonEditor = it }, modifier = Modifier.padding(padding))
+            Screen.SETTINGS -> SettingsScreen(themeMode, onThemeChange, exact, notifications,
+                ::exactSettings, ::notificationSettings, graceWarning, { enabled ->
+                    graceWarning = enabled
+                    ReminderPreferences.setGraceWarning(context, enabled)
+                    scope.launch { AlarmScheduler.rescheduleAll(context) }
+                }, Modifier.padding(padding))
         }
     }
+
     editor?.let { initial ->
         TaskEditor(initial, onDismiss = { editor = null }, onSave = { changed ->
             editor = null
             scope.launch {
-                val id = if (changed.id == 0L) dao.add(changed) else {
+                val id = if (changed.id == 0L) dao.add(changed.copy(createdDate = LocalDate.now().toString())) else {
                     dao.update(changed)
                     ReminderNotifications.cancel(context, changed.id, LocalDate.now().toString())
                     changed.id
                 }
                 AlarmScheduler.schedule(context, id)
-                statusMessage = "Daily task saved"
+                snackbar.showSnackbar("Daily task saved")
             }
         })
     }
@@ -226,74 +374,335 @@ private fun RoutineScreen() {
         AlertDialog(
             onDismissRequest = { archive = null },
             title = { Text("Remove daily task?") },
-            text = { Text("Future reminders for ${task.name} will stop. Previous completion records will be kept.") },
+            text = { Text("Future reminders will stop. Previous logs are kept, and an already-due task still counts toward today's streak.") },
             confirmButton = {
                 TextButton(onClick = {
                     archive = null
                     scope.launch {
-                        dao.archive(task.id)
+                        val stamp = LocalDate.now()
+                        val planned = ScheduleRules.plannedAt(stamp, task.hour, task.minute, ZoneId.systemDefault())
+                        val effectiveDate = if (System.currentTimeMillis() >= planned) stamp.plusDays(1) else stamp
+                        dao.archive(task.id, effectiveDate.toString())
                         AlarmScheduler.schedule(context, task.id)
-                        ReminderNotifications.cancel(context, task.id, LocalDate.now().toString())
-                        statusMessage = "Task removed"
+                        ReminderNotifications.cancel(context, task.id, stamp.toString())
+                        snackbar.showSnackbar("Task removed")
                     }
                 }) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { archive = null }) { Text("Cancel") } }
         )
     }
+    reasonEditor?.let { completion ->
+        ReasonEditor(completion, onDismiss = { reasonEditor = null }, onSave = { reason, note ->
+            reasonEditor = null
+            scope.launch {
+                dao.saveReason(completion.taskId, completion.date, reason, note)
+                ReminderNotifications.cancel(context, completion.taskId, completion.date)
+                snackbar.showSnackbar("Reason saved")
+            }
+        })
+    }
+}
+
+@Composable
+private fun StreakCard(streak: StreakSummary, progress: DayProgress, today: LocalDate) {
+    val colors = MaterialTheme.colorScheme
+    val fraction by animateFloatAsState(
+        targetValue = if (progress.required == 0) 0f else progress.onTime.toFloat() / progress.required,
+        animationSpec = tween(500), label = "daily progress"
+    )
+    Card(shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer)) {
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("PUNCTUALITY STREAK", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text("${streak.punctuality}", style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.Bold)
+                        Text(if (streak.punctuality == 1) " day" else " days", modifier = Modifier.padding(bottom = 8.dp),
+                            style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text("Best: ${streak.bestPunctuality} days", style = MaterialTheme.typography.bodySmall)
+                }
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(76.dp)) {
+                    CircularProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxSize(),
+                        strokeWidth = 7.dp, color = colors.primary, trackColor = colors.onPrimaryContainer.copy(alpha = 0.13f))
+                    Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            val message = when {
+                progress.perfect -> "Perfect day. Keep the momentum tomorrow."
+                progress.required == 0 -> "Your first task starts the journey."
+                !progress.punctualityStillPossible -> "A fresh punctuality streak starts tomorrow."
+                progress.unresolved > 0 -> "${progress.onTime}/${progress.required} on time. Your streak is still in reach."
+                else -> "Keep going."
+            }
+            Text(message, style = MaterialTheme.typography.bodyMedium)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                repeat(7) { index ->
+                    val day = today.minusDays((6 - index).toLong())
+                    val info = streak.days.find { it.date == day }
+                    val perfect = info?.perfect == true
+                    val partial = info?.logged?.let { it > 0 } == true
+                    val dotColor = when {
+                        perfect -> colors.primary
+                        partial -> colors.secondary
+                        else -> colors.onPrimaryContainer.copy(alpha = .14f)
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(day.format(DateTimeFormatter.ofPattern("EEEEE")), style = MaterialTheme.typography.labelSmall)
+                        Box(Modifier.size(30.dp).background(dotColor, CircleShape), contentAlignment = Alignment.Center) {
+                            if (perfect) Icon(Icons.Default.Check, contentDescription = "Perfect day",
+                                tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+                            else Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.labelSmall,
+                                color = if (partial) colors.onSecondary else colors.onPrimaryContainer)
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = colors.onPrimaryContainer.copy(alpha = .14f))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Completion streak", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                Text("${streak.consistency} days", fontWeight = FontWeight.SemiBold)
+                Text("  •  Best ${streak.bestConsistency}", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NextTask(tasks: List<DailyTask>, completed: Map<Long, Completion>, now: Long, date: LocalDate) {
+    val zone = ZoneId.systemDefault()
+    val plans = tasks.filter { completed[it.id] == null }.map {
+        it to ScheduleRules.plannedAt(date, it.hour, it.minute, zone)
+    }
+    val next = plans.firstOrNull { now <= it.second + ScheduleRules.GRACE_MS } ?: plans.firstOrNull()
+    if (next != null) {
+        val (task, time) = next
+        val due = now >= time && now <= time + ScheduleRules.GRACE_MS
+        val overdue = now > time + ScheduleRules.GRACE_MS
+        val palette = MaterialTheme.colorScheme
+        val accent = if (due) palette.secondaryContainer else palette.surfaceContainer
+        Card(colors = CardDefaults.cardColors(containerColor = accent), shape = RoundedCornerShape(18.dp)) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (due) "DUE NOW" else if (overdue) "NEEDS ATTENTION" else "NEXT TASK",
+                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text(task.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(formatTime(task.hour, task.minute), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text(if (due) "${remaining(time + ScheduleRules.GRACE_MS - now)} left"
+                        else if (overdue) "Late by ${remaining(now - time)}" else "In ${remaining(time - now)}",
+                        color = if (overdue) palette.error else palette.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun TaskCard(
-    task: DailyTask,
-    completion: Completion?,
-    now: Long,
-    date: LocalDate,
-    onEdit: () -> Unit,
-    onArchive: () -> Unit,
-    onRecord: (Boolean) -> Unit
+    task: DailyTask, completion: Completion?, now: Long, date: LocalDate, saving: Boolean,
+    onEdit: () -> Unit, onArchive: () -> Unit, onRecord: (Boolean) -> Unit, onReason: () -> Unit
 ) {
     val planned = ScheduleRules.plannedAt(date, task.hour, task.minute, ZoneId.systemDefault())
+    val due = completion == null && now >= planned && now <= planned + ScheduleRules.GRACE_MS
+    val overdue = completion == null && now > planned + ScheduleRules.GRACE_MS
+    val palette = MaterialTheme.colorScheme
+    val cardColor by animateColorAsState(
+        if (completion?.status == "ON_TIME") palette.primaryContainer.copy(alpha = .65f) else palette.surfaceContainer,
+        animationSpec = tween(300), label = "completion"
+    )
     val status = if (completion != null) {
-        val recorded = when (completion.status) {
-            "ON_TIME" -> "Done on time"
+        when (completion.status) {
+            "ON_TIME" -> "On time"
             "LATE" -> "Done late"
             "SKIPPED" -> "Skipped"
             else -> "Logged"
-        }
-        "$recorded • ${formatActual(completion.actualAt)}"
+        } + " at ${formatActual(completion.actualAt)}"
     } else when {
-        now < planned -> "Upcoming"
-        now <= planned + ScheduleRules.GRACE_MS -> "Due now • within grace period"
-        else -> "Overdue"
+        due -> "${remaining(planned + ScheduleRules.GRACE_MS - now)} grace remaining"
+        overdue -> "Overdue"
+        else -> "Upcoming"
     }
-    val isOverdue = completion == null && now > planned + ScheduleRules.GRACE_MS
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = RoundedCornerShape(20.dp)
-    ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f)) {
-                    Text(task.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(status, color = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium)
+    var menu by remember { mutableStateOf(false) }
+    Card(colors = CardDefaults.cardColors(containerColor = cardColor), shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.fillMaxWidth().animateContentSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(horizontalAlignment = Alignment.Start, modifier = Modifier.width(66.dp)) {
+                    Text(formatTime(task.hour, task.minute), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text("Daily", color = palette.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 }
-                Text(formatTime(task.hour, task.minute), style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                Box(Modifier.height(40.dp).width(2.dp).background(
+                    if (overdue) palette.error else if (due) palette.secondary else palette.primary.copy(alpha = .55f)))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(task.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(status, color = if (overdue) palette.error else palette.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Task options") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
+                        DropdownMenuItem(text = { Text("Remove") }, onClick = { menu = false; onArchive() })
+                    }
+                }
             }
             if (completion == null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onRecord(false) }, modifier = Modifier.weight(1f)) { Text("Done") }
-                    OutlinedButton(onClick = { onRecord(true) }, modifier = Modifier.weight(1f)) { Text("Skip") }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { onRecord(false) }, enabled = !saving, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp)); Text("Done")
+                    }
+                    OutlinedButton(onClick = { onRecord(true) }, enabled = !saving, modifier = Modifier.weight(.65f)) { Text("Skip") }
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onEdit) { Text("Edit") }
-                TextButton(onClick = onArchive) { Text("Remove") }
+            } else if (completion.status != "ON_TIME") {
+                TextButton(onClick = onReason, contentPadding = PaddingValues(0.dp)) {
+                    Text(completion.reason?.let { "Reason: $it" } ?: "Add reason")
+                }
             }
         }
     }
+}
+
+@Composable
+private fun PermissionCard(exact: Boolean, notifications: Boolean, onNotifications: () -> Unit, onExact: () -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Reminder permissions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(if (notifications) "Notifications enabled" else "Notifications are off", style = MaterialTheme.typography.bodyMedium)
+            if (!notifications) OutlinedButton(onClick = onNotifications) { Text("Enable notifications") }
+            Text(if (exact) "Exact alarms enabled" else "Exact alarms are off", style = MaterialTheme.typography.bodyMedium)
+            if (!exact) OutlinedButton(onClick = onExact) { Text("Enable exact alarms") }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    themeMode: ThemeMode, onThemeChange: (ThemeMode) -> Unit, exact: Boolean, notifications: Boolean,
+    onExact: () -> Unit, onNotifications: () -> Unit, graceWarning: Boolean,
+    onGraceWarningChange: (Boolean) -> Unit, modifier: Modifier = Modifier
+) {
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { Text("Settings", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold) }
+        item {
+            Text("Appearance", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                ThemeMode.entries.forEach { option ->
+                    Row(Modifier.fillMaxWidth().selectable(selected = themeMode == option, role = Role.RadioButton,
+                        onClick = { onThemeChange(option) }).padding(start = 8.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = themeMode == option, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(option.label, fontWeight = FontWeight.SemiBold)
+                            Text(option.detail, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (option != ThemeMode.AMOLED) HorizontalDivider()
+                }
+            }
+        }
+        item { PermissionCard(exact, notifications, onNotifications, onExact) }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Protect my streak", fontWeight = FontWeight.SemiBold)
+                        Text("One reminder 5 minutes before the grace period ends.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = graceWarning, onCheckedChange = onGraceWarningChange)
+                }
+            }
+        }
+        item {
+            Text("Your data", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text("Stored locally on your phone. No account, analytics, or internet permission.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        }
+        item { Text("Daily Routine • 0.2.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+@Composable
+private fun HistoryScreen(history: List<Completion>, onReason: (Completion) -> Unit, modifier: Modifier = Modifier) {
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("History", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            Text("Every recorded task, in one place.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (history.isEmpty()) item {
+            Text("No tasks logged yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        history.groupBy { it.date }.forEach { (date, records) ->
+            item(key = "date-$date") {
+                Text(LocalDate.parse(date).format(DateTimeFormatter.ofPattern("EEEE, d MMMM")),
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+            items(records, key = { "${it.taskId}-${it.date}" }) { record ->
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(record.taskName, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f),
+                                fontWeight = FontWeight.SemiBold)
+                            val label = when (record.status) {
+                                "ON_TIME" -> "On time"
+                                "LATE" -> "Late"
+                                else -> "Skipped"
+                            }
+                            Text(label, color = if (record.status == "ON_TIME") MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text("Planned ${formatActual(record.plannedAt)}  •  Logged ${formatActual(record.actualAt)}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        if (record.status != "ON_TIME") {
+                            record.reason?.let { Text("Reason: $it") }
+                            record.note?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            TextButton(onClick = { onReason(record) }, contentPadding = PaddingValues(0.dp)) {
+                                Text(if (record.reason == null) "Add reason" else "Edit reason")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReasonEditor(completion: Completion, onDismiss: () -> Unit, onSave: (String, String?) -> Unit) {
+    val presets = listOf("Forgot", "Busy", "Overslept", "Calendar conflict", "Low energy", "Unexpected issue",
+        "Other", "Prefer not to say")
+    var reason by remember(completion) { mutableStateOf(completion.reason) }
+    var note by remember(completion) { mutableStateOf(completion.note.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (completion.status == "SKIPPED") "Why did you skip?" else "What caused the delay?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(completion.taskName, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    presets.forEach { preset ->
+                        FilterChip(selected = reason == preset, onClick = { reason = preset }, label = { Text(preset) })
+                    }
+                }
+                OutlinedTextField(value = note, onValueChange = { if (it.length <= 250) note = it },
+                    label = { Text("Optional note") }, minLines = 2, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                Text("Your reason helps you spot patterns, not judge yourself.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { Button(enabled = reason != null, onClick = { onSave(reason!!, note.trim().takeIf { it.isNotBlank() }) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Later") } }
+    )
 }
 
 @Composable
@@ -302,6 +711,7 @@ private fun TaskEditor(initial: DailyTask, onDismiss: () -> Unit, onSave: (Daily
     var title by remember(initial) { mutableStateOf(initial.name) }
     var hour by remember(initial) { mutableIntStateOf(initial.hour) }
     var minute by remember(initial) { mutableIntStateOf(initial.minute) }
+    val dark = MaterialTheme.colorScheme.background == Color.Black
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial.id == 0L) "New daily task" else "Edit daily task") },
@@ -310,16 +720,16 @@ private fun TaskEditor(initial: DailyTask, onDismiss: () -> Unit, onSave: (Daily
                 OutlinedTextField(value = title, onValueChange = { if (it.length <= 80) title = it },
                     label = { Text("Task name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedButton(onClick = {
-                    TimePickerDialog(context, { _, h, m -> hour = h; minute = m }, hour, minute, true).show()
+                    TimePickerDialog(context,
+                        if (dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert,
+                        { _, h, m -> hour = h; minute = m }, hour, minute, true).show()
                 }, modifier = Modifier.fillMaxWidth()) { Text("Time: ${formatTime(hour, minute)}") }
-                Text("Repeats daily. Done before or within 30 minutes after the planned time counts as on time.",
+                Text("Repeats daily. Completing early or up to 30 minutes after the planned time counts as on time.",
                     style = MaterialTheme.typography.bodyMedium)
             }
         },
         confirmButton = {
-            Button(enabled = title.isNotBlank(), onClick = {
-                onSave(initial.copy(name = title.trim(), hour = hour, minute = minute))
-            }) { Text("Save") }
+            Button(enabled = title.isNotBlank(), onClick = { onSave(initial.copy(name = title.trim(), hour = hour, minute = minute)) }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

@@ -1,0 +1,99 @@
+package com.asido21.dailyroutine
+
+import java.time.LocalDate
+import java.time.ZoneId
+
+data class DayProgress(
+    val date: LocalDate,
+    val required: Int,
+    val done: Int,
+    val onTime: Int,
+    val skipped: Int,
+    val overdue: Int,
+    val unresolved: Int
+) {
+    val perfect: Boolean get() = required > 0 && onTime == required
+    val allDone: Boolean get() = required > 0 && done == required
+    val logged: Int get() = done + skipped
+    val punctualityStillPossible: Boolean
+        get() = required > 0 && skipped == 0 && done == onTime && overdue == 0
+    val completionStillPossible: Boolean
+        get() = required > 0 && skipped == 0
+}
+
+data class StreakSummary(
+    val consistency: Int,
+    val punctuality: Int,
+    val bestConsistency: Int,
+    val bestPunctuality: Int,
+    val days: List<DayProgress>
+)
+
+object StreakRules {
+    /**
+     * A task's lifetime—not the current task count—defines historical eligibility.
+     * Removal takes effect on the configured archive date; already-due tasks remain
+     * eligible until tomorrow. Logged occurrences always remain eligible for their date.
+     */
+    fun summarize(
+        tasks: List<DailyTask>, history: List<Completion>, today: LocalDate, now: Long, zone: ZoneId
+    ): StreakSummary {
+        val tracked = tasks.mapNotNull { task ->
+            runCatching { LocalDate.parse(task.createdDate) }.getOrNull()?.let { task to it }
+        }
+        val first = tracked.minOfOrNull { it.second }?.let { minOf(it, today) } ?: today
+        val historyByDate = history.groupBy { it.date }.mapValues { (_, values) ->
+            values.associateBy { it.taskId }
+        }
+        val days = mutableListOf<DayProgress>()
+        var day = first
+        var consistency = 0
+        var punctuality = 0
+        var bestConsistency = 0
+        var bestPunctuality = 0
+        while (!day.isAfter(today)) {
+            val dateText = day.toString()
+            val logs = historyByDate[dateText].orEmpty()
+            val eligible = tracked.filter { (task, created) ->
+                !day.isBefore(created) && (
+                    task.archivedDate == null || dateText < task.archivedDate || logs.containsKey(task.id)
+                )
+            }.map { it.first }
+            var onTime = 0
+            var done = 0
+            var skipped = 0
+            var overdue = 0
+            var unresolved = 0
+            eligible.forEach { task ->
+                when (logs[task.id]?.status) {
+                    "ON_TIME" -> { onTime++; done++ }
+                    "LATE" -> done++
+                    "SKIPPED" -> skipped++
+                    else -> {
+                        unresolved++
+                        if (day.isBefore(today) ||
+                            now > ScheduleRules.plannedAt(day, task.hour, task.minute, zone) + ScheduleRules.GRACE_MS
+                        ) overdue++
+                    }
+                }
+            }
+            val progress = DayProgress(day, eligible.size, done, onTime, skipped, overdue, unresolved)
+            days.add(progress)
+            // Incomplete today doesn't break yesterday's streak while success is still possible.
+            consistency = when {
+                progress.allDone -> consistency + 1
+                day == today && progress.completionStillPossible -> consistency
+                else -> 0
+            }
+            punctuality = when {
+                progress.perfect -> punctuality + 1
+                day == today && progress.punctualityStillPossible -> punctuality
+                else -> 0
+            }
+            bestConsistency = maxOf(bestConsistency, consistency)
+            bestPunctuality = maxOf(bestPunctuality, punctuality)
+            day = day.plusDays(1)
+        }
+        return StreakSummary(consistency, punctuality, bestConsistency, bestPunctuality, days.takeLast(7))
+    }
+}
