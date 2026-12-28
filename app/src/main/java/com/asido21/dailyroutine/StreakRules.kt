@@ -30,14 +30,17 @@ data class StreakSummary(
 )
 
 object StreakRules {
-    fun eligibleTasks(tasks: List<DailyTask>, history: List<Completion>, date: LocalDate): List<DailyTask> {
+    fun eligibleTasks(tasks: List<DailyTask>, history: List<Completion>, date: LocalDate,
+                      schedules: List<TaskSchedule> = emptyList(), restDays: Set<String> = emptySet()): List<DailyTask> {
+        if (date.toString() in restDays) return emptyList()
         val dateText = date.toString()
         val logged = history.filter { it.date == dateText }.map { it.taskId }.toSet()
+        val versions = schedules.groupBy { it.taskId }
         return tasks.filter { task ->
             val created = runCatching { LocalDate.parse(task.createdDate) }.getOrNull()
             created != null && !date.isBefore(created) &&
-                (task.archivedDate == null || dateText < task.archivedDate || task.id in logged)
-        }
+                (task.id in logged || RoutinePlanner.occurs(task, date, RoutinePlanner.scheduleAt(task, date, versions[task.id].orEmpty())))
+        }.map { RoutinePlanner.atTime(it, date, RoutinePlanner.scheduleAt(it, date, versions[it.id].orEmpty())) }
     }
 
     /**
@@ -47,7 +50,8 @@ object StreakRules {
      */
     fun summarize(
         tasks: List<DailyTask>, history: List<Completion>, today: LocalDate, now: Long, zone: ZoneId,
-        postponements: List<TaskPostponement> = emptyList()
+        postponements: List<TaskPostponement> = emptyList(),
+        schedules: List<TaskSchedule> = emptyList(), restDays: Set<String> = emptySet()
     ): StreakSummary {
         val tracked = tasks.mapNotNull { task ->
             runCatching { LocalDate.parse(task.createdDate) }.getOrNull()?.let { task to it }
@@ -57,6 +61,7 @@ object StreakRules {
             values.associateBy { it.taskId }
         }
         val overrides = postponements.associateBy { it.taskId to it.date }
+        val versions = schedules.groupBy { it.taskId }
         val days = mutableListOf<DayProgress>()
         var day = first
         var consistency = 0
@@ -66,11 +71,10 @@ object StreakRules {
         while (!day.isAfter(today)) {
             val dateText = day.toString()
             val logs = historyByDate[dateText].orEmpty()
-            val eligible = tracked.filter { (task, created) ->
-                !day.isBefore(created) && (
-                    task.archivedDate == null || dateText < task.archivedDate || logs.containsKey(task.id)
-                )
-            }.map { it.first }
+            val eligible = if (dateText in restDays) emptyList() else tracked.filter { (task, created) ->
+                !day.isBefore(created) && (logs.containsKey(task.id) ||
+                    RoutinePlanner.occurs(task, day, RoutinePlanner.scheduleAt(task, day, versions[task.id].orEmpty())))
+            }.map { (task, _) -> RoutinePlanner.atTime(task, day, RoutinePlanner.scheduleAt(task, day, versions[task.id].orEmpty())) }
             var onTime = 0
             var done = 0
             var skipped = 0
@@ -93,11 +97,13 @@ object StreakRules {
             days.add(progress)
             // Incomplete today doesn't break yesterday's streak while success is still possible.
             consistency = when {
+                progress.required == 0 -> consistency
                 progress.allDone -> consistency + 1
                 day == today && progress.completionStillPossible -> consistency
                 else -> 0
             }
             punctuality = when {
+                progress.required == 0 -> punctuality
                 progress.perfect -> punctuality + 1
                 day == today && progress.punctualityStillPossible -> punctuality
                 else -> 0

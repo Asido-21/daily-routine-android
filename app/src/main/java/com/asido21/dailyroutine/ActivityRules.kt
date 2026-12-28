@@ -65,10 +65,12 @@ object ActivityRules {
         require(sameTime || zone.rules.getValidOffsets(selected).isNotEmpty()) { "Unavailable local time" }
         val timestamp = if (sameTime) entry.occurredAt else selected.atZone(zone).toInstant().toEpochMilli()
         val actualDate = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
+        val assignedDate = if (sameTime && kind.isPrayer && LogKind.fromStored(entry.kind)?.isPrayer == true)
+            runCatching { LocalDate.parse(entry.localDate) }.getOrDefault(actualDate) else actualDate
         return entry.copy(
-            kind = PrayerRules.kindForDate(kind, actualDate).name,
+            kind = PrayerRules.kindForDate(kind, assignedDate).name,
             occurredAt = timestamp,
-            localDate = actualDate.toString(),
+            localDate = assignedDate.toString(),
             zoneId = zone.id,
             caloriesKcal = if (kind.isMeal) calorieText.trim().toIntOrNull() else null,
             note = note.trim().take(MAX_NOTE).takeIf { it.isNotEmpty() }

@@ -52,9 +52,13 @@ internal fun ProgressScreen(
     tasks: List<DailyTask>,
     history: List<Completion>,
     postponements: List<TaskPostponement>,
+    schedules: List<TaskSchedule>,
+    rest: Set<String>,
     activityDao: ActivityDao,
     onReason: (Completion) -> Unit,
+    onCorrect: (Completion) -> Unit,
     onAllHistory: () -> Unit,
+    onAnalytics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var selectedText by rememberSaveable { mutableStateOf(today.toString()) }
@@ -74,7 +78,7 @@ internal fun ProgressScreen(
     val days = remember(summary.days) { summary.days.associateBy { it.date } }
     val current = days[selected]
     val selectedLogs = history.filter { it.date == selected.toString() }
-    val eligible = StreakRules.eligibleTasks(tasks, history, selected)
+    val eligible = StreakRules.eligibleTasks(tasks, history, selected, schedules, rest)
     val activityFlow = remember(selected) { activityDao.observeDate(selected.toString()) }
     val loadedActivities by activityFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val entries = loadedActivities.filter { it.localDate == selected.toString() }
@@ -109,7 +113,10 @@ internal fun ProgressScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Progress", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f))
-                TextButton(onClick = onAllHistory) { Text("All history") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = onAnalytics) { Text("Analytics") }
+                OutlinedButton(onClick = onAllHistory) { Text("All history") }
             }
         }
         item {
@@ -140,7 +147,7 @@ internal fun ProgressScreen(
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { selectedText = today.toString(); scope.launch { listState.animateScrollToItem(weeks.lastIndex) } }) { Text("Today") }
                     }
-                    Text("Select a date; scroll sideways for earlier weeks.", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Text(if (prayerView) "Select a date; scroll sideways for earlier weeks." else "Select a date; scroll sideways. R = planned rest.", color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall)
                     // A horizontally scrollable calendar allows larger targets on a phone
                     // instead of copying a dense desktop contribution chart.
@@ -169,20 +176,22 @@ internal fun ProgressScreen(
                                             }
                                             val info = days[date]
                                             val level = if (prayerView) PrayerRules.level(prayerCount(date)) else progressLevel(info)
+                                            val restDay = !prayerView && date.toString() in rest
                                             val shape = RoundedCornerShape(8.dp)
                                             val isSelected = date == selected
                                             val description = date.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy")) +
                                                 if (prayerView) prayerCount(date)?.let { ", $it of 5 prayers logged" } ?: ", not tracked"
+                                                else if (date.toString() in rest) ", planned rest"
                                                 else if (info == null || info.required == 0) ", no tracked tasks" else
                                                     ", ${info.onTime} of ${info.required} on time"
                                             Box(
-                                                Modifier.size(48.dp).clip(shape).background(progressColor(level))
+                                                Modifier.size(48.dp).clip(shape).background(if (restDay) MaterialTheme.colorScheme.secondaryContainer else progressColor(level))
                                                     .then(if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, shape) else Modifier)
                                                     .selectable(selected = isSelected, role = Role.Button, onClick = { selectedText = date.toString() })
                                                     .semantics { contentDescription = description },
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Text(date.dayOfMonth.toString(), style = MaterialTheme.typography.labelMedium,
+                                                Text(if (restDay) "R" else date.dayOfMonth.toString(), style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                                     color = if (level == 4) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                                             }
@@ -218,7 +227,8 @@ internal fun ProgressScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-            } else if (current == null || current.required == 0) Text("No scheduled tasks tracked for this date.",
+            } else if (selected.toString() in rest) Text("Planned rest day • streak paused", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else if (current == null || current.required == 0) Text("No scheduled tasks tracked for this date.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -236,12 +246,11 @@ internal fun ProgressScreen(
         items(if (prayerView) emptyList() else eligible, key = { "task-${it.id}" }) { task ->
             val log = logByTask[task.id]
             val postponed = postponements.find { it.taskId == task.id && it.date == selected.toString() }
-            val planned = if (selected == today || postponed != null)
-                CalendarRules.effectivePlan(task, selected, ZoneId.systemDefault(), postponed) else null
-            ProgressTaskRow(task.name, log, selected == today, onReason, planned, postponed?.originalPlannedAt)
+            val planned = RoutinePlanner.plan(task, selected, ZoneId.systemDefault(), RoutinePlanner.scheduleAt(task, selected, schedules), postponed)
+            ProgressTaskRow(task.name, log, selected == today, onReason, onCorrect, planned, postponed?.originalPlannedAt)
         }
         items(if (prayerView) emptyList() else selectedLogs.filter { log -> eligible.none { it.id == log.taskId } }, key = { "old-${it.taskId}" }) { log ->
-            ProgressTaskRow(log.taskName, log, selected == today, onReason)
+            ProgressTaskRow(log.taskName, log, selected == today, onReason, onCorrect)
         }
         item { Text("Activity log", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
         if (entries.isEmpty()) item {
@@ -271,7 +280,7 @@ private fun MetricBlock(value: String, label: String, modifier: Modifier = Modif
 }
 
 @Composable
-private fun ProgressTaskRow(name: String, log: Completion?, isToday: Boolean, onReason: (Completion) -> Unit,
+private fun ProgressTaskRow(name: String, log: Completion?, isToday: Boolean, onReason: (Completion) -> Unit, onCorrect: (Completion) -> Unit,
                             planned: Long? = null, originalPlan: Long? = null) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -291,9 +300,11 @@ private fun ProgressTaskRow(name: String, log: Completion?, isToday: Boolean, on
                 Text("${original}Planned ${displayTime(planned)}", style = MaterialTheme.typography.bodySmall)
             }
             if (log != null) {
-                val original = log.originalPlannedAt?.let { "Original ${displayTime(it)} • " }.orEmpty()
-                Text("${original}Planned ${displayTime(log.plannedAt)} • Logged ${displayTime(log.actualAt)}",
+                val zone = completionZone(log)
+                val original = log.originalPlannedAt?.let { "Original ${calendarTime(it, zone)} • " }.orEmpty()
+                Text("${original}Planned ${calendarTime(log.plannedAt, zone)} • Logged ${calendarTime(log.actualAt, zone)}",
                     style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { onCorrect(log) }, contentPadding = PaddingValues(0.dp)) { Text("Correct or undo log") }
                 if (log.status != "ON_TIME") {
                     log.reason?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     log.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.asido21.dailyroutine"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 7
+        versionName = "0.7.0"
     }
     val signingPath = System.getenv("ROUTINE_KEYSTORE_PATH")
     if (!signingPath.isNullOrBlank()) {
@@ -53,5 +53,7 @@ dependencies {
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
     kapt("androidx.room:room-compiler:2.6.1")
+    implementation("com.batoulapps.adhan:adhan:1.2.1")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

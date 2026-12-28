@@ -92,6 +92,8 @@ internal fun ActivityLogScreen(
     onEdit: (ActivityEntry) -> Unit,
     onDelete: (ActivityEntry) -> Unit,
     isSaving: (LogKind) -> Boolean,
+    timetable: PrayerPlan? = null,
+    onPrayerSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -147,7 +149,7 @@ internal fun ActivityLogScreen(
             item {
                 QuickLogOverview(entries, onLog, onOpenLog = null, isSaving = isSaving)
             }
-            item { PrayerLog(today, entries, onLog, onEdit, isSaving) }
+            item { PrayerLog(today, entries, onLog, onEdit, isSaving, timetable, onPrayerSettings) }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Meal types", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

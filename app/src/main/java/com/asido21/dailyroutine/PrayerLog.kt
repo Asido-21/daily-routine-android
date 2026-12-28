@@ -15,7 +15,8 @@ import java.time.LocalDate
 @Composable
 internal fun PrayerLog(
     date: LocalDate, entries: List<ActivityEntry>, onLog: (LogKind) -> Unit,
-    onEdit: (ActivityEntry) -> Unit, isSaving: (LogKind) -> Boolean
+    onEdit: (ActivityEntry) -> Unit, isSaving: (LogKind) -> Boolean,
+    timetable: PrayerPlan? = null, onConfigure: (() -> Unit)? = null
 ) {
     val logged = PrayerRules.logged(date, entries)
     val colors = MaterialTheme.colorScheme
@@ -25,6 +26,11 @@ internal fun PrayerLog(
                 Text("Daily prayers", fontWeight = FontWeight.SemiBold,
                     style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Text("${logged.size}/5 logged", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+            }
+            if (timetable?.unavailable == true) Text("Timetable unavailable for today. Check settings.",
+                style = MaterialTheme.typography.bodySmall, color = colors.error)
+            if (onConfigure != null) TextButton(onClick = onConfigure, contentPadding = PaddingValues(0.dp)) {
+                Text(if (timetable == null || timetable.times.isEmpty()) "Set prayer times" else "Prayer settings")
             }
             LinearProgressIndicator(progress = { logged.size / 5f }, modifier = Modifier.fillMaxWidth())
             PrayerRules.dailyKinds(date).chunked(3).forEach { kinds ->
@@ -46,8 +52,13 @@ internal fun PrayerLog(
                                 }
                                 Text(kind.label, style = MaterialTheme.typography.labelLarge)
                             }
-                            Text(entry?.let { activityTime(it) } ?: "Not logged",
+                            Text(entry?.let { "Logged ${activityTime(it)}" } ?: "Not logged",
                                 color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                            timetable?.let { plan ->
+                                PrayerTimetable.label(plan, kind, java.time.ZoneId.systemDefault())?.let {
+                                    Text("Start $it", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                     repeat(3 - kinds.size) { Spacer(Modifier.weight(1f)) }

@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -70,7 +71,7 @@ private enum class ThemeMode(val label: String, val detail: String) {
     AMOLED("AMOLED dark", "True black background")
 }
 
-private enum class Screen { TODAY, LOG, HISTORY, SETTINGS }
+private enum class Screen { TODAY, LOG, HISTORY, ROUTINES, SETTINGS }
 
 class MainActivity : ComponentActivity() {
     private var reasonTarget by mutableStateOf<Pair<Long, String>?>(null)
@@ -179,7 +180,11 @@ private fun RoutineScreen(
     val allTasks by dao.observeAllTasks().collectAsStateWithLifecycle(initialValue = emptyList())
     val history by dao.observeHistory().collectAsStateWithLifecycle(initialValue = emptyList())
     val postponements by dao.observePostponements().collectAsStateWithLifecycle(initialValue = emptyList())
-    val tasks = allTasks.filter { it.active }
+    val schedules by dao.observeSchedules().collectAsStateWithLifecycle(initialValue = emptyList())
+    val restDays by dao.observeRestDays().collectAsStateWithLifecycle(initialValue = emptyList())
+    val restSet = remember(restDays) { restDays.map { it.date }.toSet() }
+    val storedPrayer by dao.observePrayerSettings().collectAsStateWithLifecycle(initialValue = null)
+    val prayerSettings = storedPrayer ?: PrayerSettings()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val zone = ZoneId.systemDefault()
     val today = ScheduleRules.localDate(now, zone)
@@ -189,13 +194,32 @@ private fun RoutineScreen(
     val todayActivities = loadedTodayActivities.filter { it.localDate == date }
     val byTask = history.filter { it.date == date }.associateBy { it.taskId }
     val todayPostponements = postponements.filter { it.date == date }.associateBy { it.taskId }
-    val streak = remember(allTasks, history, postponements, today, now, zone) {
-        StreakRules.summarize(allTasks, history, today, now, zone, postponements)
+    val tasks = StreakRules.eligibleTasks(allTasks, history, today, schedules, restSet)
+        .filter { it.active || byTask.containsKey(it.id) }
+        .sortedWith(compareBy<DailyTask> { CalendarRules.effectivePlan(it, today, zone, todayPostponements[it.id]) }
+            .thenByDescending { RoutinePlanner.scheduleAt(it, today, schedules).priority })
+    val prayerPlan = remember(prayerSettings, today, zone) {
+        if (prayerSettings.mode == "OFF") null else PrayerTimetable.calculate(prayerSettings, today, zone)
+    }
+    val streak = remember(allTasks, history, postponements, today, now, zone, schedules, restSet) {
+        StreakRules.summarize(allTasks, history, today, now, zone, postponements, schedules, restSet)
     }
     val progress = streak.days.last()
     val pendingReasons = history.filter { it.reasonPending }
     var screen by remember { mutableStateOf(Screen.TODAY) }
     var showAllHistory by remember { mutableStateOf(false) }
+    var showAnalytics by remember { mutableStateOf(false) }
+    var showPrayerSettings by remember { mutableStateOf(false) }
+    var correction by remember { mutableStateOf<Completion?>(null) }
+    var planningRest by remember { mutableStateOf(false) }
+    var removeRest by remember { mutableStateOf<RestDay?>(null) }
+    var clearRest by remember { mutableStateOf(false) }
+    var busyTransfer by remember { mutableStateOf(false) }
+    var restorePreview by remember { mutableStateOf<RoutineBackup?>(null) }
+    BackHandler(enabled = showAllHistory && screen == Screen.HISTORY || showAnalytics && screen == Screen.HISTORY ||
+        showPrayerSettings && screen == Screen.SETTINGS) {
+        showAllHistory = false; showAnalytics = false; showPrayerSettings = false
+    }
     var calendarEnabled by remember { mutableStateOf(CalendarAccess.enabled(context)) }
     var calendarGranted by remember { mutableStateOf(CalendarAccess.hasPermission(context)) }
     var calendarRead by remember { mutableStateOf(CalendarRead()) }
@@ -220,6 +244,31 @@ private fun RoutineScreen(
     var graceWarning by remember { mutableStateOf(ReminderPreferences.graceWarning(context)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val snackbar = remember { SnackbarHostState() }
+    fun transferExport(uri: Uri?, json: Boolean) {
+        if (uri == null) return
+        scope.launch {
+            busyTransfer = true
+            val result = try {
+                DataTransfer.export(context, uri, json)
+                "Export saved"
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { "Could not write export. Try a different file location." }
+            finally { busyTransfer = false }
+            snackbar.showSnackbar(result)
+        }
+    }
+    val csvExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { transferExport(it, false) }
+    val jsonExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { transferExport(it, true) }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            busyTransfer = true
+            val error = try { restorePreview = DataTransfer.read(context, uri); null }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { "Backup not accepted: ${e.message?.take(100) ?: "invalid file"}" }
+            finally { busyTransfer = false }
+            if (error != null) snackbar.showSnackbar(error)
+        }
+    }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         notifications = ReminderNotifications.permitted(context)
         scope.launch { AlarmScheduler.rescheduleAll(context) }
@@ -292,11 +341,19 @@ private fun RoutineScreen(
                 screen = Screen.TODAY
                 conflictDialog = target
                 onConflictTargetHandled()
+            } else {
+                val fresh = dao.task(target.taskId)
+                val version = fresh?.let { RoutinePlanner.scheduleAt(it, today, dao.schedulesFor(it.id)) }
+                if (fresh == null || !fresh.active || version == null || !RoutinePlanner.occurs(fresh, today, version, dao.isRestDay(date))) {
+                    onConflictTargetHandled()
+                    snackbar.showSnackbar("Task is no longer scheduled today.")
+                }
             }
         }
     }
-    LaunchedEffect(history, reasonTarget, reasonEditor, activityEditor, activityDelete, editor, archive, conflictDialog, conflictTarget) {
-        if (reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null && conflictDialog == null && conflictTarget == null) {
+    LaunchedEffect(history, reasonTarget, reasonEditor, activityEditor, activityDelete, editor, archive, conflictDialog, conflictTarget,
+        correction, planningRest, removeRest, clearRest, busyTransfer, restorePreview) {
+        if (correction == null && !planningRest && removeRest == null && !clearRest && !busyTransfer && restorePreview == null && reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null && conflictDialog == null && conflictTarget == null) {
             val target = reasonTarget
             val requested = if (target == null) null else history.find {
                 it.taskId == target.first && it.date == target.second && it.status != "ON_TIME"
@@ -332,7 +389,9 @@ private fun RoutineScreen(
         scope.launch {
             try {
                 val stamp = LocalDate.now()
-                val planned = CalendarRules.effectivePlan(task, stamp, ZoneId.systemDefault(),
+                val latest = dao.task(task.id) ?: return@launch
+                val planVersion = RoutinePlanner.scheduleAt(latest, stamp, dao.schedulesFor(task.id))
+                val planned = RoutinePlanner.plan(latest, stamp, ZoneId.systemDefault(), planVersion,
                     dao.postponement(task.id, stamp.toString()))
                 val saved = recordCompletion(context, task, stamp.toString(), planned, skipped)
                 if (saved != null) {
@@ -386,6 +445,10 @@ private fun RoutineScreen(
                 return@launch
             }
             val saved = entry.copy(id = id)
+            if (kind.isPrayer) {
+                LogKind.fromStored(saved.kind)?.let { PrayerAlarmScheduler.cancelNotification(context, it) }
+                PrayerAlarmScheduler.reschedule(context)
+            }
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             snackbar.currentSnackbarData?.dismiss()
             val result = snackbar.showSnackbar(
@@ -395,6 +458,7 @@ private fun RoutineScreen(
             )
             if (result == SnackbarResult.ActionPerformed) {
                 activityDao.delete(id)
+                if (kind.isPrayer) PrayerAlarmScheduler.reschedule(context)
                 snackbar.showSnackbar("Activity log undone", duration = SnackbarDuration.Short)
             }
         }
@@ -409,14 +473,16 @@ private fun RoutineScreen(
                     icon = { Icon(Icons.Default.Home, contentDescription = null) }, label = { Text("Today") })
                 NavigationBarItem(selected = screen == Screen.LOG, onClick = { screen = Screen.LOG },
                     icon = { Icon(Icons.Default.List, contentDescription = null) }, label = { Text("Log") })
-                NavigationBarItem(selected = screen == Screen.HISTORY, onClick = { screen = Screen.HISTORY; showAllHistory = false },
+                NavigationBarItem(selected = screen == Screen.HISTORY, onClick = { screen = Screen.HISTORY; showAllHistory = false; showAnalytics = false },
                     icon = { Icon(Icons.Default.DateRange, contentDescription = null) }, label = { Text("Progress") })
-                NavigationBarItem(selected = screen == Screen.SETTINGS, onClick = { screen = Screen.SETTINGS },
+                NavigationBarItem(selected = screen == Screen.ROUTINES, onClick = { screen = Screen.ROUTINES },
+                    icon = { Icon(Icons.Default.Check, contentDescription = null) }, label = { Text("Routines") })
+                NavigationBarItem(selected = screen == Screen.SETTINGS, onClick = { screen = Screen.SETTINGS; showPrayerSettings = false },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) }, label = { Text("Settings") })
             }
         },
         floatingActionButton = {
-            if (screen == Screen.TODAY) ExtendedFloatingActionButton(
+            if (screen == Screen.TODAY || screen == Screen.ROUTINES) ExtendedFloatingActionButton(
                 onClick = {
                     val time = java.time.LocalTime.now().plusMinutes(2)
                     editor = DailyTask(name = "", hour = time.hour, minute = time.minute)
@@ -441,7 +507,8 @@ private fun RoutineScreen(
                 item { QuickLogOverview(todayActivities, ::logActivity, onOpenLog = { screen = Screen.LOG },
                     isSaving = { savingKinds.contains(it) }) }
                 item { PrayerLog(today, todayActivities, ::logActivity, { activityEditor = it },
-                    { savingKinds.contains(it) }) }
+                    { savingKinds.contains(it) }, prayerPlan,
+                    { screen = Screen.SETTINGS; showPrayerSettings = true }) }
                 if (!exact || !notifications) item {
                     PermissionCard(exact, notifications, ::notificationSettings, ::exactSettings)
                 }
@@ -488,8 +555,8 @@ private fun RoutineScreen(
                 if (tasks.isEmpty()) item {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                         Column(Modifier.padding(20.dp)) {
-                            Text("Start your routine", style = MaterialTheme.typography.titleMedium)
-                            Text("Add your first repeating task using the button below.",
+                            Text(if (date in restSet) "Planned rest day" else "No tasks planned today", style = MaterialTheme.typography.titleMedium)
+                            Text(if (date in restSet) "Task reminders and the task streak are paused." else "Manage your schedule in Routines or add a new task.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -497,31 +564,54 @@ private fun RoutineScreen(
                 items(tasks, key = { it.id }) { task ->
                     TaskCard(task, byTask[task.id], now, today, savingTasks.contains(task.id),
                         CalendarRules.effectivePlan(task, today, zone, todayPostponements[task.id]),
-                        todayPostponements[task.id], conflicts.containsKey(task.id),
+                        todayPostponements[task.id], conflicts.containsKey(task.id), RoutinePlanner.scheduleAt(task, today, schedules),
                         onConflict = { conflictDialog = ConflictRequest(task.id, date) },
                         onEdit = { editor = task },
                         onArchive = { archive = task },
                         onRecord = { record(task, it) },
-                        onReason = { byTask[task.id]?.let { reasonEditor = it } }
+                        onReason = { byTask[task.id]?.let { reasonEditor = it } },
+                        onCorrect = { byTask[task.id]?.let { correction = it } }
                     )
                 }
             }
             Screen.LOG -> ActivityLogScreen(today = today, dao = activityDao, onLog = ::logActivity,
                 onEdit = { activityEditor = it }, onDelete = { activityDelete = it },
-                isSaving = { savingKinds.contains(it) }, modifier = Modifier.padding(padding))
-            Screen.HISTORY -> if (showAllHistory) {
-                HistoryScreen(history, onReason = { reasonEditor = it }, onBackToProgress = { showAllHistory = false },
-                    modifier = Modifier.padding(padding))
-            } else {
-                ProgressScreen(today, streak, allTasks, history, postponements, activityDao, onReason = { reasonEditor = it },
-                    onAllHistory = { showAllHistory = true }, modifier = Modifier.padding(padding))
+                isSaving = { savingKinds.contains(it) }, timetable = prayerPlan,
+                onPrayerSettings = { screen = Screen.SETTINGS; showPrayerSettings = true },
+                modifier = Modifier.padding(padding))
+            Screen.HISTORY -> when {
+                showAnalytics -> AnalyticsScreen(today, now, allTasks, schedules, history, restSet, postponements, activityDao,
+                    onBack = { showAnalytics = false }, modifier = Modifier.padding(padding))
+                showAllHistory -> HistoryScreen(history, onReason = { reasonEditor = it }, onCorrect = { correction = it },
+                    onBackToProgress = { showAllHistory = false }, modifier = Modifier.padding(padding))
+                else -> ProgressScreen(today, streak, allTasks, history, postponements, schedules, restSet, activityDao,
+                    onReason = { reasonEditor = it }, onCorrect = { correction = it },
+                    onAllHistory = { showAllHistory = true }, onAnalytics = { showAnalytics = true }, modifier = Modifier.padding(padding))
             }
-            Screen.SETTINGS -> SettingsScreen(themeMode, onThemeChange, exact, notifications,
+            Screen.ROUTINES -> RoutinesScreen(allTasks, schedules, restDays, today, onEdit = { editor = it },
+                onArchive = { archive = it }, onPlanRest = { planningRest = true }, onRemoveRest = { removeRest = it },
+                onClearRest = { clearRest = true }, modifier = Modifier.padding(padding))
+            Screen.SETTINGS -> if (showPrayerSettings) PrayerSettingsScreen(prayerSettings, today,
+                onBack = { showPrayerSettings = false }, onSave = { changed ->
+                    showPrayerSettings = false
+                    scope.launch {
+                        dao.savePrayerSettings(changed)
+                        PrayerAlarmScheduler.cancelAll(context)
+                        PrayerAlarmScheduler.reschedule(context)
+                        snackbar.showSnackbar("Prayer settings saved")
+                    }
+                }, modifier = Modifier.padding(padding))
+            else SettingsScreen(themeMode, onThemeChange, exact, notifications,
                 ::exactSettings, ::notificationSettings, graceWarning, { enabled ->
                     graceWarning = enabled
                     ReminderPreferences.setGraceWarning(context, enabled)
                     scope.launch { AlarmScheduler.rescheduleAll(context) }
-                }, calendarEnabled, calendarGranted, ::toggleCalendar, Modifier.padding(padding))
+                }, calendarEnabled, calendarGranted, ::toggleCalendar,
+                onPrayerSettings = { showPrayerSettings = true },
+                onCsv = { csvExport.launch("daily-routine-$today.csv") },
+                onBackup = { jsonExport.launch("daily-routine-backup-$today.json") },
+                onRestore = { openBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
+                modifier = Modifier.padding(padding))
         }
     }
 
@@ -546,7 +636,9 @@ private fun RoutineScreen(
                             if (stamp.toString() != request.date || dao.completion(task.id, request.date) != null)
                                 return@withTransaction false
                             val existing = dao.postponement(task.id, request.date)
-                            val current = CalendarRules.effectivePlan(latest, stamp, ZoneId.systemDefault(), existing)
+                            val version = RoutinePlanner.scheduleAt(latest, stamp, dao.schedulesFor(task.id))
+                            if (!RoutinePlanner.occurs(latest, stamp, version, dao.isRestDay(request.date))) return@withTransaction false
+                            val current = RoutinePlanner.plan(latest, stamp, ZoneId.systemDefault(), version, existing)
                             if (current != planned || !CalendarRules.validPostpone(current, chosen, System.currentTimeMillis(),
                                     stamp, ZoneId.systemDefault())) return@withTransaction false
                             dao.putPostponement(CalendarRules.toPostponement(task, stamp,
@@ -564,18 +656,112 @@ private fun RoutineScreen(
         }
     }
     editor?.let { initial ->
-        TaskEditor(initial, onDismiss = { editor = null }, onSave = { changed ->
+        val previous = schedules.filter { it.taskId == initial.id }.maxByOrNull { it.effectiveFrom }
+            ?: RoutinePlanner.defaultSchedule(initial)
+        RoutineEditor(initial, previous, today, onDismiss = { editor = null }, onSave = { changed, schedule ->
             editor = null
             scope.launch {
-                val id = if (changed.id == 0L) dao.add(changed.copy(createdDate = LocalDate.now().toString())) else {
-                    dao.update(changed)
-                    ReminderNotifications.cancel(context, changed.id, LocalDate.now().toString())
-                    changed.id
+                val stamp = LocalDate.now()
+                val result = app.database.withTransaction {
+                    if (changed.id == 0L) {
+                        val id = dao.add(changed.copy(createdDate = stamp.toString()))
+                        dao.saveSchedule(schedule.copy(taskId = id, effectiveFrom = stamp.toString()))
+                        id to stamp
+                    } else {
+                        val current = dao.task(changed.id) ?: return@withTransaction null
+                        val old = RoutinePlanner.scheduleAt(current, stamp, dao.schedulesFor(current.id))
+                        val override = dao.postponement(current.id, stamp.toString())
+                        val due = RoutinePlanner.occurs(current, stamp, old, dao.isRestDay(stamp.toString())) &&
+                            System.currentTimeMillis() >= RoutinePlanner.plan(current, stamp, ZoneId.systemDefault(), old, override)
+                        val effective = if (due || override != null || dao.completion(current.id, stamp.toString()) != null)
+                            stamp.plusDays(1) else stamp
+                        dao.update(changed.copy(active = current.active, createdDate = current.createdDate, archivedDate = current.archivedDate))
+                        dao.clearFutureSchedules(current.id, effective.minusDays(1).toString())
+                        dao.saveSchedule(schedule.copy(taskId = current.id, effectiveFrom = effective.toString()))
+                        current.id to effective
+                    }
                 }
-                AlarmScheduler.schedule(context, id)
-                snackbar.showSnackbar("Daily task saved")
+                if (result != null) {
+                    if (result.second == stamp) ReminderNotifications.cancel(context, result.first, stamp.toString())
+                    AlarmScheduler.schedule(context, result.first)
+                    snackbar.showSnackbar(if (result.second == stamp) "Routine saved" else "Schedule changes start tomorrow")
+                }
             }
         })
+    }
+    if (planningRest) RestDayEditor(today, onDismiss = { planningRest = false }, onSave = { days ->
+        planningRest = false
+        scope.launch {
+            dao.saveRestDays(days)
+            if (days.any { it.date == date }) allTasks.forEach { ReminderNotifications.cancel(context, it.id, date) }
+            AlarmScheduler.rescheduleAll(context)
+            snackbar.showSnackbar("Rest days planned")
+        }
+    })
+    removeRest?.let { day ->
+        AlertDialog(onDismissRequest = { removeRest = null }, title = { Text("Resume tasks on ${day.date}?") },
+            text = { Text("Scheduled tasks and reminders will count again on this date.") },
+            confirmButton = { TextButton(onClick = {
+                removeRest = null
+                scope.launch {
+                    if (day.date >= LocalDate.now().toString()) {
+                        dao.deleteRestDay(day.date); AlarmScheduler.rescheduleAll(context); snackbar.showSnackbar("Rest day removed")
+                    } else snackbar.showSnackbar("Past rest days are kept in history.")
+                }
+            }) { Text("Resume tasks") } }, dismissButton = { TextButton(onClick = { removeRest = null }) { Text("Cancel") } })
+    }
+    if (clearRest) AlertDialog(onDismissRequest = { clearRest = false }, title = { Text("End planned rest?") },
+        text = { Text("All remaining rest days, including today, will be removed. Past rest days stay in history.") },
+        confirmButton = { TextButton(onClick = {
+            clearRest = false
+            scope.launch {
+                dao.clearRestDaysFrom(LocalDate.now().toString()); AlarmScheduler.rescheduleAll(context)
+                snackbar.showSnackbar("Upcoming rest days cleared")
+            }
+        }) { Text("Resume routines") } }, dismissButton = { TextButton(onClick = { clearRest = false }) { Text("Cancel") } })
+    correction?.let { entry ->
+        CompletionEditor(entry, onDismiss = { correction = null }, onSave = { changed ->
+            correction = null
+            scope.launch {
+                if (dao.updateCompletion(changed) == 1) {
+                    if (changed.reasonPending) reasonEditor = changed
+                    else snackbar.showSnackbar("Task log corrected")
+                }
+            }
+        }, onUndo = {
+            correction = null
+            scope.launch {
+                app.database.withTransaction {
+                    dao.deleteCompletion(entry.taskId, entry.date)
+                    if (entry.date == LocalDate.now().toString()) {
+                        dao.clearReminder(entry.taskId, entry.plannedAt)
+                        dao.clearGraceReminder(entry.taskId, entry.plannedAt)
+                    }
+                }
+                ReminderNotifications.cancel(context, entry.taskId, entry.date)
+                AlarmScheduler.schedule(context, entry.taskId)
+                snackbar.showSnackbar("Task log undone")
+            }
+        })
+    }
+    if (busyTransfer) AlertDialog(onDismissRequest = {}, title = { Text("Working with local files…") },
+        text = { LinearProgressIndicator(Modifier.fillMaxWidth()) }, confirmButton = {})
+    restorePreview?.let { data ->
+        AlertDialog(onDismissRequest = { restorePreview = null }, title = { Text("Replace local data?") }, text = {
+            Text("Backup contains ${data.tasks.size} tasks, ${data.completions.size} task logs, and ${data.activities.size} activities. " +
+                "Restoring replaces all current routines, logs, rest days and prayer settings. Export a JSON backup first if you need to keep them.")
+        }, confirmButton = { Button(onClick = {
+            restorePreview = null
+            scope.launch {
+                busyTransfer = true
+                val message = try {
+                    if (DataTransfer.restore(context, data)) "Backup restored" else "Backup restored. Reopen the app to refresh reminders."
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { "Restore failed. Your existing data was not replaced." }
+                finally { busyTransfer = false }
+                snackbar.showSnackbar(message)
+            }
+        }) { Text("Replace and restore") } }, dismissButton = { TextButton(onClick = { restorePreview = null }) { Text("Cancel") } })
     }
     archive?.let { task ->
         AlertDialog(
@@ -587,8 +773,10 @@ private fun RoutineScreen(
                     archive = null
                     scope.launch {
                         val stamp = LocalDate.now()
-                        val planned = CalendarRules.effectivePlan(task, stamp, ZoneId.systemDefault(), dao.postponement(task.id, stamp.toString()))
-                        val effectiveDate = if (System.currentTimeMillis() >= planned) stamp.plusDays(1) else stamp
+                        val version = RoutinePlanner.scheduleAt(task, stamp, dao.schedulesFor(task.id))
+                        val planned = RoutinePlanner.plan(task, stamp, ZoneId.systemDefault(), version, dao.postponement(task.id, stamp.toString()))
+                        val effectiveDate = if (RoutinePlanner.occurs(task, stamp, version, dao.isRestDay(stamp.toString())) &&
+                            System.currentTimeMillis() >= planned) stamp.plusDays(1) else stamp
                         dao.archive(task.id, effectiveDate.toString())
                         AlarmScheduler.schedule(context, task.id)
                         ReminderNotifications.cancel(context, task.id, stamp.toString())
@@ -616,6 +804,7 @@ private fun RoutineScreen(
                 val result = app.database.withTransaction {
                     if (prayerDuplicate(changed)) -1 else activityDao.update(changed)
                 }
+                if (result == 1) PrayerAlarmScheduler.reschedule(context)
                 snackbar.currentSnackbarData?.dismiss()
                 snackbar.showSnackbar(when (result) {
                     1 -> "Activity updated"
@@ -638,6 +827,7 @@ private fun RoutineScreen(
                 activityDelete = null
                 scope.launch {
                     if (activityDao.delete(entry.id) == 1) {
+                        if (LogKind.fromStored(entry.kind)?.isPrayer == true) PrayerAlarmScheduler.reschedule(context)
                         snackbar.currentSnackbarData?.dismiss()
                         val result = snackbar.showSnackbar("Activity deleted", actionLabel = "Undo",
                             duration = SnackbarDuration.Long)
@@ -646,6 +836,7 @@ private fun RoutineScreen(
                                 if (prayerDuplicate(entry)) false
                                 else { activityDao.insert(entry); true }
                             }
+                            if (restored && LogKind.fromStored(entry.kind)?.isPrayer == true) PrayerAlarmScheduler.reschedule(context)
                             snackbar.showSnackbar(if (restored) "Activity restored" else "That prayer was already logged again.")
                         }
                     }
@@ -683,7 +874,7 @@ private fun StreakCard(streak: StreakSummary, progress: DayProgress, today: Loca
             }
             val message = when {
                 progress.perfect -> "Perfect day. Keep the momentum tomorrow."
-                progress.required == 0 -> "Your first task starts the journey."
+                progress.required == 0 -> "No scheduled tasks today. Your streak is paused."
                 !progress.punctualityStillPossible -> "A fresh punctuality streak starts tomorrow."
                 progress.unresolved > 0 -> "${progress.onTime}/${progress.required} on time. Your streak is still in reach."
                 else -> "Keep going."
@@ -757,8 +948,8 @@ private fun NextTask(tasks: List<DailyTask>, completed: Map<Long, Completion>, n
 @Composable
 private fun TaskCard(
     task: DailyTask, completion: Completion?, now: Long, date: LocalDate, saving: Boolean,
-    planned: Long, postponement: TaskPostponement?, hasConflict: Boolean, onConflict: () -> Unit,
-    onEdit: () -> Unit, onArchive: () -> Unit, onRecord: (Boolean) -> Unit, onReason: () -> Unit
+    planned: Long, postponement: TaskPostponement?, hasConflict: Boolean, schedule: TaskSchedule, onConflict: () -> Unit,
+    onEdit: () -> Unit, onArchive: () -> Unit, onRecord: (Boolean) -> Unit, onReason: () -> Unit, onCorrect: () -> Unit
 ) {
     val due = completion == null && now >= planned && now <= planned + ScheduleRules.GRACE_MS
     val overdue = completion == null && now > planned + ScheduleRules.GRACE_MS
@@ -773,7 +964,7 @@ private fun TaskCard(
             "LATE" -> "Done late"
             "SKIPPED" -> "Skipped"
             else -> "Logged"
-        } + " at ${formatActual(completion.actualAt)}"
+        } + " at ${calendarTime(completion.actualAt, completionZone(completion))}"
     } else when {
         due -> "${remaining(planned + ScheduleRules.GRACE_MS - now)} grace remaining"
         overdue -> "Overdue"
@@ -784,8 +975,8 @@ private fun TaskCard(
         Column(Modifier.fillMaxWidth().animateContentSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(horizontalAlignment = Alignment.Start, modifier = Modifier.width(66.dp)) {
-                    Text(calendarTime(completion?.plannedAt ?: planned), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(if (postponement != null) "Today only" else "Daily", color = palette.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    Text(calendarTime(completion?.plannedAt ?: planned, completion?.let(::completionZone) ?: ZoneId.systemDefault()), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text(if (postponement != null) "Today only" else if (schedule.oneTimeDate != null) "Once" else "Routine", color = palette.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 }
                 Box(Modifier.height(40.dp).width(2.dp).background(
                     if (overdue) palette.error else if (due) palette.secondary else palette.primary.copy(alpha = .55f)))
@@ -793,13 +984,17 @@ private fun TaskCard(
                 Column(Modifier.weight(1f)) {
                     Text(task.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (schedule.category.isNotBlank() || schedule.priority == 2) Text(
+                        listOfNotNull(schedule.category.takeIf { it.isNotBlank() }, "High priority".takeIf { schedule.priority == 2 }).joinToString(" • "),
+                        color = palette.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                     Text(status, color = if (overdue) palette.error else palette.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Task options") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
-                        DropdownMenuItem(text = { Text("Remove") }, onClick = { menu = false; onArchive() })
+                        if (task.active) DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
+                        if (completion != null) DropdownMenuItem(text = { Text("Correct or undo log") }, onClick = { menu = false; onCorrect() })
+                        if (task.active) DropdownMenuItem(text = { Text("Remove") }, onClick = { menu = false; onArchive() })
                     }
                 }
             }
@@ -842,7 +1037,8 @@ private fun SettingsScreen(
     themeMode: ThemeMode, onThemeChange: (ThemeMode) -> Unit, exact: Boolean, notifications: Boolean,
     onExact: () -> Unit, onNotifications: () -> Unit, graceWarning: Boolean,
     onGraceWarningChange: (Boolean) -> Unit, calendarEnabled: Boolean, calendarGranted: Boolean,
-    onCalendarToggle: (Boolean) -> Unit, modifier: Modifier = Modifier
+    onCalendarToggle: (Boolean) -> Unit, onPrayerSettings: () -> Unit, onCsv: () -> Unit,
+    onBackup: () -> Unit, onRestore: () -> Unit, modifier: Modifier = Modifier
 ) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Text("Settings", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold) }
@@ -896,16 +1092,38 @@ private fun SettingsScreen(
             }
         }
         item {
+            Card(onClick = onPrayerSettings, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("Prayer timetable", fontWeight = FontWeight.SemiBold)
+                    Text("Offline calculations, manual times, Friday and reminders", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = onPrayerSettings) { Text("Configure") }
+                }
+            }
+        }
+        item {
             Text("Your data", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Text("Stored locally on your phone. No account, analytics, or internet permission.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
-        item { Text("Daily Routine • 0.4.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Export & backup", fontWeight = FontWeight.SemiBold)
+                    Text("Files include private task, activity and prayer data. Choose a local folder and store backups securely.",
+                        style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = onCsv, modifier = Modifier.fillMaxWidth()) { Text("Export CSV") }
+                    OutlinedButton(onClick = onBackup, modifier = Modifier.fillMaxWidth()) { Text("Export JSON backup") }
+                    OutlinedButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) { Text("Restore JSON backup") }
+                }
+            }
+        }
+        item { Text("Daily Routine • 0.7.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
 @Composable
-private fun HistoryScreen(history: List<Completion>, onReason: (Completion) -> Unit,
+private fun HistoryScreen(history: List<Completion>, onReason: (Completion) -> Unit, onCorrect: (Completion) -> Unit,
                           onBackToProgress: () -> Unit, modifier: Modifier = Modifier) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -935,9 +1153,11 @@ private fun HistoryScreen(history: List<Completion>, onReason: (Completion) -> U
                             Text(label, color = if (record.status == "ON_TIME") MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
                         }
-                        record.originalPlannedAt?.let { Text("Originally ${formatActual(it)}", style = MaterialTheme.typography.bodySmall) }
-                        Text("Planned ${formatActual(record.plannedAt)}  •  Logged ${formatActual(record.actualAt)}",
+                        val recordZone = completionZone(record)
+                        record.originalPlannedAt?.let { Text("Originally ${calendarTime(it, recordZone)}", style = MaterialTheme.typography.bodySmall) }
+                        Text("Planned ${calendarTime(record.plannedAt, recordZone)}  •  Logged ${calendarTime(record.actualAt, recordZone)}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { onCorrect(record) }, contentPadding = PaddingValues(0.dp)) { Text("Correct or undo log") }
                         if (record.status != "ON_TIME") {
                             record.reason?.let { Text("Reason: $it") }
                             record.note?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
@@ -978,35 +1198,5 @@ private fun ReasonEditor(completion: Completion, onDismiss: () -> Unit, onSave: 
         },
         confirmButton = { Button(enabled = reason != null, onClick = { onSave(reason!!, note.trim().takeIf { it.isNotBlank() }) }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Later") } }
-    )
-}
-
-@Composable
-private fun TaskEditor(initial: DailyTask, onDismiss: () -> Unit, onSave: (DailyTask) -> Unit) {
-    val context = LocalContext.current
-    var title by remember(initial) { mutableStateOf(initial.name) }
-    var hour by remember(initial) { mutableIntStateOf(initial.hour) }
-    var minute by remember(initial) { mutableIntStateOf(initial.minute) }
-    val dark = MaterialTheme.colorScheme.background == Color.Black
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial.id == 0L) "New daily task" else "Edit daily task") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                OutlinedTextField(value = title, onValueChange = { if (it.length <= 80) title = it },
-                    label = { Text("Task name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedButton(onClick = {
-                    TimePickerDialog(context,
-                        if (dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert,
-                        { _, h, m -> hour = h; minute = m }, hour, minute, true).show()
-                }, modifier = Modifier.fillMaxWidth()) { Text("Time: ${formatTime(hour, minute)}") }
-                Text("Repeats daily. Completing early or up to 30 minutes after the planned time counts as on time.",
-                    style = MaterialTheme.typography.bodyMedium)
-            }
-        },
-        confirmButton = {
-            Button(enabled = title.isNotBlank(), onClick = { onSave(initial.copy(name = title.trim(), hour = hour, minute = minute)) }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

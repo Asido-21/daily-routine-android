@@ -21,6 +21,9 @@ internal data class ConflictRequest(val taskId: Long, val date: String)
 internal fun calendarTime(epoch: Long, zone: ZoneId = ZoneId.systemDefault()): String =
     Instant.ofEpochMilli(epoch).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))
 
+internal fun completionZone(completion: Completion): ZoneId =
+    completion.zoneId?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneId.systemDefault()
+
 @Composable
 internal fun CalendarConflictDialog(
     task: DailyTask, planned: Long, date: LocalDate, events: List<CalendarBlock>,
