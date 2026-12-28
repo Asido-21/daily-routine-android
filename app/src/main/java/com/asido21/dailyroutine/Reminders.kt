@@ -80,6 +80,7 @@ object AlarmScheduler {
         dao.pruneGraceReceipts(cutoff)
         dao.allTasks().forEach { if (it.active) scheduleLocked(context, it) else cancel(context, it.id) }
         PrayerAlarmScheduler.reschedule(context)
+        GrowthAlarms.recover(context)
     }
 
     suspend fun schedule(context: Context, id: Long, handledDate: String? = null,
@@ -268,6 +269,7 @@ suspend fun recordCompletion(
         ReminderNotifications.showReasonRequest(context, saved)
     }
     AlarmScheduler.schedule(context, task.id)
+    RoutineWidgets.refresh(context)
     return saved
 }
 

@@ -71,15 +71,18 @@ private enum class ThemeMode(val label: String, val detail: String) {
     AMOLED("AMOLED dark", "True black background")
 }
 
-private enum class Screen { TODAY, LOG, HISTORY, ROUTINES, SETTINGS }
+private enum class Screen { TODAY, LOG, GROWTH, HISTORY, ROUTINES, SETTINGS }
 
 class MainActivity : ComponentActivity() {
     private var reasonTarget by mutableStateOf<Pair<Long, String>?>(null)
+    private var growthTarget by mutableStateOf<String?>(null)
     private var conflictTarget by mutableStateOf<ConflictRequest?>(null)
 
     private fun readReasonTarget(intent: Intent?) {
         val uri = intent?.data ?: return
-        if (uri.scheme != "routine" || uri.host !in listOf("reason", "conflict")) return
+        if (uri.scheme != "routine") return
+        if (uri.host == "growth" || uri.host == "today") { growthTarget = if (uri.host == "today") "today" else uri.pathSegments.firstOrNull() ?: "home"; return }
+        if (uri.host !in listOf("reason", "conflict")) return
         val parts = uri.pathSegments
         val id = parts.getOrNull(0)?.toLongOrNull() ?: return
         val date = parts.getOrNull(1) ?: return
@@ -116,7 +119,7 @@ class MainActivity : ComponentActivity() {
                     reasonTarget = reasonTarget,
                     onReasonTargetHandled = { reasonTarget = null },
                     conflictTarget = conflictTarget,
-                    onConflictTargetHandled = { conflictTarget = null }
+                    onConflictTargetHandled = { conflictTarget = null }, growthTarget = growthTarget, onGrowthTargetHandled = { growthTarget = null }
                 )
             }
         }
@@ -169,7 +172,8 @@ private fun RoutineScreen(
     reasonTarget: Pair<Long, String>?,
     onReasonTargetHandled: () -> Unit,
     conflictTarget: ConflictRequest?,
-    onConflictTargetHandled: () -> Unit
+    onConflictTargetHandled: () -> Unit,
+    growthTarget: String?, onGrowthTargetHandled: () -> Unit
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as RoutineApp
@@ -207,6 +211,17 @@ private fun RoutineScreen(
     val progress = streak.days.last()
     val pendingReasons = history.filter { it.reasonPending }
     var screen by remember { mutableStateOf(Screen.TODAY) }
+    var growthPage by remember { mutableStateOf(GrowthPage.HOME) }
+    val growth = growthState(app)
+    LaunchedEffect(growthTarget) {
+        if (growthTarget != null) {
+            screen = if (growthTarget == "today") Screen.TODAY else Screen.GROWTH
+            growthPage = if (growthTarget == "focus") GrowthPage.FOCUS else GrowthPage.HOME
+            onGrowthTargetHandled()
+        }
+    }
+    LaunchedEffect(history, todayActivities, schedules, allTasks, restDays, date) { RoutineWidgets.refresh(context) }
+    BackHandler(screen == Screen.LOG) { screen = Screen.TODAY }
     var showAllHistory by remember { mutableStateOf(false) }
     var showAnalytics by remember { mutableStateOf(false) }
     var showPrayerSettings by remember { mutableStateOf(false) }
@@ -469,10 +484,10 @@ private fun RoutineScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                NavigationBarItem(selected = screen == Screen.TODAY, onClick = { screen = Screen.TODAY },
+                NavigationBarItem(selected = screen == Screen.TODAY || screen == Screen.LOG, onClick = { screen = Screen.TODAY },
                     icon = { Icon(Icons.Default.Home, contentDescription = null) }, label = { Text("Today") })
-                NavigationBarItem(selected = screen == Screen.LOG, onClick = { screen = Screen.LOG },
-                    icon = { Icon(Icons.Default.List, contentDescription = null) }, label = { Text("Log") })
+                NavigationBarItem(selected = screen == Screen.GROWTH, onClick = { screen = Screen.GROWTH; growthPage = GrowthPage.HOME },
+                    icon = { Icon(Icons.Default.List, contentDescription = null) }, label = { Text("Growth") })
                 NavigationBarItem(selected = screen == Screen.HISTORY, onClick = { screen = Screen.HISTORY; showAllHistory = false; showAnalytics = false },
                     icon = { Icon(Icons.Default.DateRange, contentDescription = null) }, label = { Text("Progress") })
                 NavigationBarItem(selected = screen == Screen.ROUTINES, onClick = { screen = Screen.ROUTINES },
@@ -504,6 +519,11 @@ private fun RoutineScreen(
                     Text("Today", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                 }
                 item { StreakCard(streak, progress, today) }
+                item {
+                    OutlinedButton(onClick = { growthPage = GrowthPage.FOCUS; screen = Screen.GROWTH }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (growth.timer.phase == "IDLE") "Focus timer" else "Return to focus timer")
+                    }
+                }
                 item { QuickLogOverview(todayActivities, ::logActivity, onOpenLog = { screen = Screen.LOG },
                     isSaving = { savingKinds.contains(it) }) }
                 item { PrayerLog(today, todayActivities, ::logActivity, { activityEditor = it },
@@ -574,6 +594,7 @@ private fun RoutineScreen(
                     )
                 }
             }
+            Screen.GROWTH -> GrowthScreen(growthPage, { growthPage = it }, growth, today, history, Modifier.padding(padding))
             Screen.LOG -> ActivityLogScreen(today = today, dao = activityDao, onLog = ::logActivity,
                 onEdit = { activityEditor = it }, onDelete = { activityDelete = it },
                 isSaving = { savingKinds.contains(it) }, timetable = prayerPlan,
@@ -749,7 +770,7 @@ private fun RoutineScreen(
     restorePreview?.let { data ->
         AlertDialog(onDismissRequest = { restorePreview = null }, title = { Text("Replace local data?") }, text = {
             Text("Backup contains ${data.tasks.size} tasks, ${data.completions.size} task logs, and ${data.activities.size} activities. " +
-                "Restoring replaces all current routines, logs, rest days and prayer settings. Export a JSON backup first if you need to keep them.")
+                "Restoring replaces all current routines, logs, growth records (including journal), rest days and prayer settings. Active focus timers reset. Older backups contain no growth records. Export a JSON backup first if you need to keep them.")
         }, confirmButton = { Button(onClick = {
             restorePreview = null
             scope.launch {
@@ -1110,7 +1131,7 @@ private fun SettingsScreen(
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Export & backup", fontWeight = FontWeight.SemiBold)
-                    Text("Files include private task, activity and prayer data. Choose a local folder and store backups securely.",
+                    Text("Files include private task, activity, prayer and growth data, including journal text in the JSON backup. Choose a local folder and store backups securely.",
                         style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick = onCsv, modifier = Modifier.fillMaxWidth()) { Text("Export CSV") }
                     OutlinedButton(onClick = onBackup, modifier = Modifier.fillMaxWidth()) { Text("Export JSON backup") }
@@ -1118,7 +1139,7 @@ private fun SettingsScreen(
                 }
             }
         }
-        item { Text("Daily Routine • 0.7.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Text("Daily Routine • 0.9.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 

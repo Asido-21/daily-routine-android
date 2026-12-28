@@ -12,12 +12,13 @@ data class RoutineBackup(
     val schedules: List<TaskSchedule>,
     val postponements: List<TaskPostponement>,
     val restDays: List<RestDay>,
-    val prayer: PrayerSettings?
+    val prayer: PrayerSettings?,
+    val growth: GrowthBackup = GrowthBackup()
 )
 
 object BackupCodec {
     const val FORMAT = "daily-routine-backup"
-    const val VERSION = 1
+    const val VERSION = 2
     const val MAX_BYTES = 25 * 1024 * 1024
     private fun obj(vararg pairs: Pair<String, Any?>): JSONObject = JSONObject().apply {
         pairs.forEach { (key, value) -> put(key, value ?: JSONObject.NULL) }
@@ -36,6 +37,7 @@ object BackupCodec {
 
     fun encode(snapshot: RoutineBackup): String = obj(
         "format" to FORMAT, "version" to VERSION, "exportedAt" to System.currentTimeMillis(),
+        "growth" to GrowthBackupCodec.encode(snapshot.growth),
         "tasks" to array(snapshot.tasks) { t -> obj("id" to t.id, "name" to t.name, "hour" to t.hour, "minute" to t.minute,
             "active" to t.active, "createdDate" to t.createdDate, "archivedDate" to t.archivedDate) },
         "completions" to array(snapshot.completions) { c -> obj("taskId" to c.taskId, "date" to c.date, "taskName" to c.taskName,
@@ -60,9 +62,10 @@ object BackupCodec {
 
     fun decode(text: String): RoutineBackup {
         val root = JSONObject(text)
-        require(root.getString("format") == FORMAT && root.getInt("version") == VERSION) { "Unsupported backup format" }
+        require(root.getString("format") == FORMAT && root.getInt("version") in 1..VERSION) { "Unsupported backup format" }
         require(root.has("prayer") && (root.isNull("prayer") || root.optJSONObject("prayer") != null)) { "Invalid prayer settings object" }
         val data = RoutineBackup(
+            growth = if (root.getInt("version") == 1) GrowthBackup() else GrowthBackupCodec.decode(root.getJSONObject("growth")),
             tasks = root.rows("tasks", 5000) { j -> DailyTask(j.getLong("id"), j.getString("name"), j.getInt("hour"), j.getInt("minute"),
                 j.getBoolean("active"), j.getString("createdDate"), j.str("archivedDate")) },
             completions = root.rows("completions", 100_000) { j -> Completion(j.getLong("taskId"), j.getString("date"),
@@ -92,6 +95,7 @@ object BackupCodec {
     }.getOrDefault(false)
 
     fun validate(data: RoutineBackup) {
+        GrowthBackupCodec.validate(data.growth)
         val ids = data.tasks.map { it.id }.toSet()
         require(ids.size == data.tasks.size && ids.all { it > 0 }) { "Duplicate or invalid task IDs" }
         require(data.tasks.all { it.name.isNotBlank() && it.name.length <= 80 && it.hour in 0..23 && it.minute in 0..59 &&

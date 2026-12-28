@@ -13,7 +13,7 @@ import java.time.ZoneId
 object DataTransfer {
     suspend fun snapshot(app: RoutineApp): RoutineBackup = app.database.withTransaction {
         RoutineBackup(app.dao.allTasks(), app.dao.allCompletions(), app.activityDao.all(), app.dao.schedules(),
-            app.dao.allPostponements(), app.dao.restDays(), app.dao.prayerSettings())
+            app.dao.allPostponements(), app.dao.restDays(), app.dao.prayerSettings(), app.growthDao.snapshot())
     }
 
     suspend fun export(context: Context, uri: Uri, json: Boolean) = withContext(Dispatchers.IO) {
@@ -33,7 +33,7 @@ object DataTransfer {
                 ReportOccurrence(it.taskId, LocalDate.parse(it.date), it.taskName, it.plannedAt, it.actualAt, it.status,
                     it.reason, it.note, it.originalPlannedAt, false, it.zoneId)
             }
-            AnalyticsRules.taskCsv((older + generated).sortedBy { it.date }, data.activities, zone)
+            AnalyticsRules.taskCsv((older + generated).sortedBy { it.date }, data.activities, zone) + GrowthBackupCodec.csv(data.growth)
         }
         require(text.toByteArray(Charsets.UTF_8).size <= BackupCodec.MAX_BYTES) { "Export is too large" }
         context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
@@ -71,6 +71,7 @@ object DataTransfer {
             app.dao.saveRestDays(data.restDays)
             app.activityDao.insertAll(data.activities)
             data.prayer?.let { app.dao.savePrayerSettings(it) }
+            app.growthDao.replace(data.growth)
             ids
         }
         // Cancel old pending alarms and notifications only after a fully successful transaction.

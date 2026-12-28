@@ -269,12 +269,16 @@ interface RoutineDao {
     suspend fun pruneGraceReceipts(before: Long)
 }
 
-@Database(entities = [DailyTask::class, Completion::class, ReminderReceipt::class, GraceReceipt::class, ActivityEntry::class, TaskPostponement::class, TaskSchedule::class, RestDay::class, PrayerSettings::class, PrayerReceipt::class], version = 5)
+@Database(entities = [DailyTask::class, Completion::class, ReminderReceipt::class, GraceReceipt::class, ActivityEntry::class, TaskPostponement::class, TaskSchedule::class, RestDay::class, PrayerSettings::class, PrayerReceipt::class, FocusTimer::class, StudySession::class, Habit::class, HabitVersion::class, HabitLog::class, GrowthGoal::class, GoalLog::class, JournalEntry::class, MotivationSettings::class, RecoveryDay::class, NudgeReceipt::class], version = 6)
 abstract class RoutineDatabase : RoomDatabase() {
     abstract fun dao(): RoutineDao
     abstract fun activityDao(): ActivityDao
+    abstract fun growthDao(): GrowthDao
 
     companion object {
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) = migrateGrowth(db)
+        }
         val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE completions ADD COLUMN zoneId TEXT")
@@ -321,13 +325,15 @@ abstract class RoutineDatabase : RoomDatabase() {
 class RoutineApp : Application() {
     val database by lazy {
         Room.databaseBuilder(this, RoutineDatabase::class.java, "routine.db")
-            .addMigrations(RoutineDatabase.MIGRATION_1_2, RoutineDatabase.MIGRATION_2_3, RoutineDatabase.MIGRATION_3_4, RoutineDatabase.MIGRATION_4_5).build()
+            .addMigrations(RoutineDatabase.MIGRATION_1_2, RoutineDatabase.MIGRATION_2_3, RoutineDatabase.MIGRATION_3_4, RoutineDatabase.MIGRATION_4_5, RoutineDatabase.MIGRATION_5_6).build()
     }
     val dao get() = database.dao()
     val activityDao get() = database.activityDao()
+    val growthDao get() = database.growthDao()
     override fun onCreate() {
         super.onCreate()
         ReminderNotifications.createChannel(this)
         PrayerAlarmScheduler.createChannel(this)
+        GrowthAlarms.createChannels(this)
     }
 }
