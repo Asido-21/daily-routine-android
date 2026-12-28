@@ -22,6 +22,13 @@ class BackupCodecTest {
             backup.activities + backup.activities[0].copy(id = 2, kind = "DHUHR"))) }.isFailure)
     }
 
+    @Test fun legacyVersionOneBackupStillRestores() {
+        val legacy = org.json.JSONObject(BackupCodec.encode(backup)).apply {
+            put("version", 1); remove("growth")
+        }
+        assertEquals(backup, BackupCodec.decode(legacy.toString()))
+    }
+
     @Test fun malformedOrUnknownJsonCannotRestore() {
         assertTrue(runCatching { BackupCodec.decode("{}") }.isFailure)
         assertTrue(runCatching { BackupCodec.validate(backup.copy(schedules = backup.schedules.map { it.copy(taskId = 999) })) }.isFailure)

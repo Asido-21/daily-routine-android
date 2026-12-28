@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -213,6 +214,7 @@ private fun RoutineScreen(
     var screen by remember { mutableStateOf(Screen.TODAY) }
     var growthPage by remember { mutableStateOf(GrowthPage.HOME) }
     val growth = growthState(app)
+    val growthHolder = rememberSaveableStateHolder()
     LaunchedEffect(growthTarget) {
         if (growthTarget != null) {
             screen = if (growthTarget == "today") Screen.TODAY else Screen.GROWTH
@@ -594,7 +596,9 @@ private fun RoutineScreen(
                     )
                 }
             }
-            Screen.GROWTH -> GrowthScreen(growthPage, { growthPage = it }, growth, today, history, Modifier.padding(padding))
+            Screen.GROWTH -> growthHolder.SaveableStateProvider(growthPage.name) {
+                GrowthScreen(growthPage, { growthPage = it }, growth, today, history, Modifier.padding(padding))
+            }
             Screen.LOG -> ActivityLogScreen(today = today, dao = activityDao, onLog = ::logActivity,
                 onEdit = { activityEditor = it }, onDelete = { activityDelete = it },
                 isSaving = { savingKinds.contains(it) }, timetable = prayerPlan,
@@ -776,7 +780,9 @@ private fun RoutineScreen(
             scope.launch {
                 busyTransfer = true
                 val message = try {
-                    if (DataTransfer.restore(context, data)) "Backup restored" else "Backup restored. Reopen the app to refresh reminders."
+                    val refreshed = DataTransfer.restore(context, data)
+                    growthHolder.removeState(GrowthPage.JOURNAL.name)
+                    if (refreshed) "Backup restored" else "Backup restored. Reopen the app to refresh reminders."
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { "Restore failed. Your existing data was not replaced." }
                 finally { busyTransfer = false }

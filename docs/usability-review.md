@@ -90,3 +90,17 @@ These checks extend the existing HCI rubric. They are not claims of successful p
 
 ### Local versus CI validation
 The project contains JVM tests for rule logic, schedule versioning, rest days, analytics/CSV escaping, prayer date handling, manual and real calculated prayer times, and backup round-trip/validation. Local isolated tests can run with extracted model data classes; actual Android compilation, Room-generated schema checks, real Adhan calculation and phone behavior must be verified through the signed CI build and device testing.
+
+## Device test acceptance checks for combined phases 8–9
+
+Install over v0.7 without uninstalling. Export a JSON backup first. Check existing routines, prayer and activity history are unchanged.
+
+1. **Focus**: configure a one-minute session; start, background, pause, resume and let it finish. Verify one notification and one stored study session, including after reopening. Reboot mid-block, then verify correct remaining time or completed record. Try finish early and discard; only finish early saves actual worked time. Verify break completion creates no study log. Test with notification/exact-alarm permission denied, then granted.
+2. **Habits**: create a daily count target, use +1, −1 and Set amount. Check completed state and tap its insights square. Create a weekday-only habit, change the target, verify prior dates retain old targets, then archive.
+3. **Goals**: create daily/manual, weekly/focus and monthly/tasks goals. Verify automatic totals after real logs, correction and deletion. Verify manual date-specific quantity, period boundaries, and archived history.
+4. **Journal**: write and save a dated reflection, reopen it, edit and delete a test entry. Cancel a destructive operation. Ensure clipboard/exports are not required; files are personal.
+5. **Widgets**: long-press Pixel Launcher → Widgets → Daily Routine. Add Today and Focus; verify summaries, tap navigation, focus state changes, refresh from a reminder Done action, reboot and launcher theme changes.
+6. **Motivation**: verify level progress, weekly challenges and personal records. Correct a task or habit and confirm XP is recalculated. Verify eligible recovery is offered once and never modifies a task or prayer streak. Turn motivation off and verify scores/challenges disappear. Enable an optional check-in close to current time, then verify one notification and no notifications on rest days.
+7. **Accessibility and design**: test light/AMOLED and enlarged font, date-selection feedback, screen reader labels, back navigation, undo/corrections and confirmation for destructive actions. Verify existing calendar conflicts, reminders, prayer and logging still work. Save and restore test JSON only after checking the preview; verify CSV study/habit/goal rows and JSON journal content.
+
+The original Shneiderman and Nielsen rubric applies: clear feedback, consistency, predictable control, undo/corrections, low memory burden, error prevention, recoverable errors, restrained visuals, and optional rather than compulsory motivation. Phone testing remains necessary for actual alarm and widget behavior.

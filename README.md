@@ -2,6 +2,29 @@
 
 An offline-only personal Android app, designed for one user on a Pixel 7 Pro. Kotlin, Jetpack Compose, Material 3 and Room. No Internet permission, cloud service, accounts or analytics.
 
+## Milestone 0.9 — Combined phases 8 and 9
+
+A single test APK brings study, habits, goals, journaling and optional motivation into the existing offline app. The Growth tab replaces the bottom Log shortcut; the full activity logger remains available from Today → Quick log. Existing task and prayer analytics remain unchanged.
+
+### Phase 8 — Personal growth
+- **Focus:** configurable work, short break and long break durations; subject labels, pause/resume, finish early or discard, and manual dated sessions. The timer persists in Room, uses monotonic time during the same boot and restores from the wall-clock deadline after reboot. Completing a focus block saves one session; a break is never counted as study. Start the next block manually. Accurate notification delivery requires Android notification and exact-alarm permissions; otherwise the timer catches up when opened.
+- **Habits:** count or amount targets with units and weekday schedules. Update a target from tomorrow without rewriting past records; archive from tomorrow, or correct quantities by selecting an earlier date.
+- **Goals:** daily, Monday–Sunday weekly and calendar-month targets. Track study minutes, task completions and completed habits automatically, or enter a manual quantity per date. Targets begin on their creation date. Archived goals remain available by selecting earlier dates.
+- **Journal:** dated private text reflections, wins and next steps; explicitly save, edit or delete. Journal contents are included in plaintext JSON backups but not spreadsheet CSV.
+- **Insights:** separate interactive 13-week study and habit contribution grids, earlier periods, selected-day details and 30-day subject totals.
+- **Widgets:** Today (task, habit, prayer and study summary) and Focus (timer state and estimated end time). Tap to open the relevant app screen; launcher widgets follow system light/dark colors, not the separate in-app theme. Widgets refresh on relevant changes, notification completion, reboot and periodic launcher updates.
+
+### Phase 9 — Optional motivation
+- XP and levels derived from recorded task completions, completed habit targets and focused minutes. Daily category caps limit point farming. No penalties or points for prayer, meals or journals. Corrections recalculate XP rather than duplicating rewards.
+- Separate activity streak, personal records, milestone achievements and daily/weekly challenges. One missed day can be recovered per rolling seven days, when the day before it was active. Recovering a streak earns no points and cannot change strict task/prayer stats.
+- Optional once-per-day adaptive check-in (off by default). A gentle message depends on recorded activity; planned rest days suppress it. XP/challenges can also be disabled separately.
+- Progress animations are subtle. All data and notifications remain offline; no new network permissions or account.
+
+### Upgrade and rollback
+Room 5→6 adds only growth tables. It preserves existing records. JSON backup format v2 includes growth data and idle timer settings; v1 backups still import (growth will be empty). Active timers, transient alarm receipts and Android permissions are not restored. The CSV's existing 13-column layout gains study, habit and manual goal rows; journal text is intentionally JSON-only. Export a JSON backup before updating. Same signing key and app ID support in-place upgrade. A previous APK cannot safely open a newer Room schema: use Git branches/tags for source rollback, and restore a compatible backup only if needed.
+
+See [phase 8–9 device checks](docs/usability-review.md#device-test-acceptance-checks-for-combined-phases-89).
+
 ## Milestone 0.7 — Combined phases 5, 6 and 7
 
 One sideloadable test release combines analytics, advanced routines and offline prayer scheduling. The earlier v0.4 branch is preserved.

@@ -14,6 +14,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -34,16 +38,16 @@ enum class GrowthPage(val label: String) { HOME("Growth"), FOCUS("Focus"), HABIT
 @Composable
 fun growthState(app: RoutineApp): GrowthBackup {
     val d = app.growthDao
-    val timer by d.observeTimer().collectAsStateWithLifecycle(null)
-    val sessions by d.observeSessions().collectAsStateWithLifecycle(emptyList())
-    val habits by d.observeHabits().collectAsStateWithLifecycle(emptyList())
-    val versions by d.observeVersions().collectAsStateWithLifecycle(emptyList())
-    val habitLogs by d.observeHabitLogs().collectAsStateWithLifecycle(emptyList())
-    val goals by d.observeGoals().collectAsStateWithLifecycle(emptyList())
-    val goalLogs by d.observeGoalLogs().collectAsStateWithLifecycle(emptyList())
-    val journal by d.observeJournal().collectAsStateWithLifecycle(emptyList())
-    val motivation by d.observeMotivation().collectAsStateWithLifecycle(null)
-    val recovery by d.observeRecovery().collectAsStateWithLifecycle(emptyList())
+    val timer by remember(d) { d.observeTimer() }.collectAsStateWithLifecycle(null)
+    val sessions by remember(d) { d.observeSessions() }.collectAsStateWithLifecycle(emptyList())
+    val habits by remember(d) { d.observeHabits() }.collectAsStateWithLifecycle(emptyList())
+    val versions by remember(d) { d.observeVersions() }.collectAsStateWithLifecycle(emptyList())
+    val habitLogs by remember(d) { d.observeHabitLogs() }.collectAsStateWithLifecycle(emptyList())
+    val goals by remember(d) { d.observeGoals() }.collectAsStateWithLifecycle(emptyList())
+    val goalLogs by remember(d) { d.observeGoalLogs() }.collectAsStateWithLifecycle(emptyList())
+    val journal by remember(d) { d.observeJournal() }.collectAsStateWithLifecycle(emptyList())
+    val motivation by remember(d) { d.observeMotivation() }.collectAsStateWithLifecycle(null)
+    val recovery by remember(d) { d.observeRecovery() }.collectAsStateWithLifecycle(emptyList())
     return GrowthBackup(timer ?: FocusTimer(), sessions, habits, versions, habitLogs, goals, goalLogs, journal,
         motivation ?: MotivationSettings(), recovery)
 }
@@ -198,6 +202,7 @@ private fun FocusPage(app: RoutineApp, data: GrowthBackup, today: LocalDate) {
     var confirm by remember { mutableStateOf<String?>(null) }
     var manual by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<StudySession?>(null) }
+    var sessionDay by remember(today) { mutableStateOf(today) }
     var clock by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(timer.phase, timer.token, timer.deadlineElapsed) {
         while (timer.phase == "RUNNING") {
@@ -250,8 +255,10 @@ private fun FocusPage(app: RoutineApp, data: GrowthBackup, today: LocalDate) {
         Text("Study sessions", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
         TextButton(onClick = { manual = true }) { Text("+ Log session") }
     }
-    if (data.sessions.isEmpty()) Text("Your study history will appear here.")
-    data.sessions.take(30).forEach { s ->
+    DateChoice("Session date", sessionDay, today.minusYears(10), today, { sessionDay = it })
+    val daySessions = data.sessions.filter { it.localDate == sessionDay.toString() }
+    if (daySessions.isEmpty()) Text("No sessions logged for this date.")
+    daySessions.forEach { s ->
         Panel {
             Text(s.subject, style = MaterialTheme.typography.titleMedium)
             Text("${s.localDate} · ${duration(s.focusedMs)} · ${pretty(s.status)}")
@@ -299,7 +306,7 @@ private fun FocusPage(app: RoutineApp, data: GrowthBackup, today: LocalDate) {
             val end = if (date == today) System.currentTimeMillis() else date.atTime(23, 59).atZone(zone).toInstant().toEpochMilli()
             val ms = mins.toLong() * 60_000
             val row = StudySession(UUID.randomUUID().toString(), subject.trim().ifBlank { "General" }, end - ms, end, ms, "MANUAL", date.toString(), zone.id)
-            manual = false; scope.launch { app.growthDao.saveSession(row); RoutineWidgets.refresh(context) }
+            manual = false; sessionDay = date; scope.launch { app.growthDao.saveSession(row); RoutineWidgets.refresh(context) }
         }) { Text("Log") } }, dismissButton = { TextButton(onClick = { manual = false }) { Text("Cancel") } })
     }
 }
@@ -491,20 +498,20 @@ private fun GoalsPage(app: RoutineApp, data: GrowthBackup, today: LocalDate, his
 @Composable
 private fun JournalPage(app: RoutineApp, data: GrowthBackup, today: LocalDate) {
     val scope = rememberCoroutineScope()
-    var date by remember(today) { mutableStateOf(today) }
+    var dateText by rememberSaveable { mutableStateOf(today.toString()) }
+    val date = LocalDate.parse(dateText)
     val entry = data.journal.firstOrNull { it.date == date.toString() }
-    var note by remember(date, entry) { mutableStateOf(entry?.note.orEmpty()) }
-    var win by remember(date, entry) { mutableStateOf(entry?.win.orEmpty()) }
-    var tomorrow by remember(date, entry) { mutableStateOf(entry?.tomorrow.orEmpty()) }
+    var note by rememberSaveable(date, entry) { mutableStateOf(entry?.note.orEmpty()) }
+    var win by rememberSaveable(date, entry) { mutableStateOf(entry?.win.orEmpty()) }
+    var tomorrow by rememberSaveable(date, entry) { mutableStateOf(entry?.tomorrow.orEmpty()) }
     val changed = note != entry?.note.orEmpty() || win != entry?.win.orEmpty() || tomorrow != entry?.tomorrow.orEmpty()
     var delete by remember { mutableStateOf(false) }
     var nextDate by remember { mutableStateOf<LocalDate?>(null) }
     var saved by remember(date) { mutableStateOf(false) }
-    var leaving by remember { mutableStateOf(false) }
-    // Save is explicit; warn on date switch and system back.
-    BackHandler(changed) { leaving = true }
+    // Draft survives switching tabs or returning to the hub. Only saved text enters backups.
     Heading("Journal", "Only on this device. Included in plaintext backups.")
-    DateChoice("Date", date, today.minusYears(10), today, { if (changed) nextDate = it else date = it })
+    DateChoice("Date", date, today.minusYears(10), today, { if (changed) nextDate = it else dateText = it.toString() })
+    if (changed) Text("Unsaved draft · Save to keep in your journal", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
     OutlinedTextField(note, { note = it.take(10000); saved = false }, modifier = Modifier.fillMaxWidth(),
         label = { Text("How was today?") }, minLines = 5)
     OutlinedTextField(win, { win = it.take(2000); saved = false }, modifier = Modifier.fillMaxWidth(),
@@ -517,15 +524,12 @@ private fun JournalPage(app: RoutineApp, data: GrowthBackup, today: LocalDate) {
     if (entry != null) TextButton(onClick = { delete = true }) { Text("Delete reflection") }
     if (data.journal.isNotEmpty()) {
         Text("Previous dates", style = MaterialTheme.typography.titleMedium)
-        data.journal.take(20).forEach { j -> TextButton(onClick = { val target = LocalDate.parse(j.date); if (changed) nextDate = target else date = target }) { Text(j.date) } }
+        data.journal.take(20).forEach { j -> TextButton(onClick = { val target = LocalDate.parse(j.date); if (changed) nextDate = target else dateText = target.toString() }) { Text(j.date) } }
     }
     if (delete) Confirm("Delete reflection?", "This permanently removes the selected day's entry.", { delete = false }, {
         val day = date.toString(); scope.launch { app.growthDao.deleteJournal(day) }; note = ""; win = ""; tomorrow = ""
     })
-    nextDate?.let { target -> Confirm("Discard unsaved changes?", "Your saved reflection will stay unchanged.", { nextDate = null }, { date = target }) }
-    if (leaving) Confirm("Discard unsaved changes?", "Leave your saved reflection unchanged.", { leaving = false }, {
-        note = entry?.note.orEmpty(); win = entry?.win.orEmpty(); tomorrow = entry?.tomorrow.orEmpty()
-    })
+    nextDate?.let { target -> Confirm("Discard unsaved changes?", "Your saved reflection will stay unchanged.", { nextDate = null }, { dateText = target.toString() }) }
 }
 
 @Composable
@@ -547,10 +551,12 @@ private fun GrowthInsights(data: GrowthBackup, today: LocalDate) {
         val start = end.minusDays(90).with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         val weeks = ((java.time.temporal.ChronoUnit.DAYS.between(start, end) / 7) + 1).toInt()
         val earliest = if (study) data.sessions.minOfOrNull { it.localDate } else data.habits.minOfOrNull { it.createdDate }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        val gridScroll = rememberScrollState()
+        LaunchedEffect(end, gridScroll.maxValue) { if (gridScroll.maxValue != Int.MAX_VALUE) gridScroll.scrollTo(gridScroll.maxValue) }
+        Row(Modifier.horizontalScroll(gridScroll), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("M", "T", "W", "T", "F", "S", "S").forEach { label ->
-                    Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { Text(label, style = MaterialTheme.typography.labelSmall) }
                 }
             }
             repeat(weeks) { week ->
@@ -565,7 +571,10 @@ private fun GrowthInsights(data: GrowthBackup, today: LocalDate) {
                         val tracked = recorded && (study || due > 0)
                         val color = if (!tracked) MaterialTheme.colorScheme.surfaceContainerHigh
                             else MaterialTheme.colorScheme.primary.copy(alpha = if (ratio == 0f) .12f else .25f + .75f * ratio)
-                        Box(Modifier.size(28.dp).background(color, RoundedCornerShape(5.dp))
+                        Box(Modifier.size(48.dp).background(color, RoundedCornerShape(5.dp)).semantics {
+                            contentDescription = if (!tracked) "$day, not tracked" else if (study) "$day, $minutes study minutes" else "$day, ${GrowthRules.habitsDone(day, data)} of $due habits complete"
+                            stateDescription = if (selected == day) "Selected" else "Not selected"
+                        }
                             .then(if (day <= end) Modifier.clickable {
                                 selected = day
                             } else Modifier), contentAlignment = Alignment.Center) {
