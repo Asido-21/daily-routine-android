@@ -41,4 +41,12 @@ class PrayerRulesTest {
         assertEquals(3, PrayerRules.level(4))
         assertEquals(4, PrayerRules.level(5))
     }
+
+    @Test fun editingNoteOnMidnightPrayerRetainsOccurrenceDate() {
+        val time = saturday.atTime(0, 10).atZone(zone).toInstant().toEpochMilli()
+        val entry = ActivityRules.makeEntry(LogKind.ISHA, time, zone).copy(localDate = friday.toString())
+        val corrected = ActivityRules.edit(entry, LogKind.ISHA, saturday, 0, 10, "", "After midnight")
+        assertEquals(friday.toString(), corrected.localDate)
+        assertEquals(time, corrected.occurredAt)
+    }
 }
