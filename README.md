@@ -2,6 +2,38 @@
 
 An offline-only personal Android app, designed for one user on a Pixel 7 Pro. Kotlin, Jetpack Compose, Material 3 and Room. No Internet permission, cloud service, accounts or analytics.
 
+## Milestone 0.7 — Combined phases 5, 6 and 7
+
+One sideloadable test release combines analytics, advanced routines and offline prayer scheduling. The earlier v0.4 branch is preserved.
+
+### Phase 5 — Analytics and local files
+- Progress → Analytics: rolling 7-day and 30-day reports, on-time rate, average completed-task delay, daily trends, per-task outcomes, top saved late/skip reasons, and prayer completion by prayer type. Pending occurrences do not lower the on-time percentage; missed and skipped occurrences do. Early completion contributes zero delay. Rest days are excluded from task targets.
+- Settings → Export CSV: task occurrences (including missed and pending), planned/actual and original postponed times, status, reasons, notes, plus activity/prayer entries, calories and capture timestamps. Existing records are preserved in export; inferred missed occurrences are bounded to the last 10 years. New completion logs preserve their recording timezone; older records fall back to the current device zone.
+- Settings → Export JSON backup / Restore JSON backup: portable structured backup of all tasks, schedule versions, completions, activities, postponements, rest dates and prayer configuration. Restore validates format, IDs, dates, duplicate prayers and references before a confirmation, then replaces local records in one Room transaction and reschedules alarms. It does not transfer Android permissions, signing secrets, transient notification receipts, theme or calendar/grace toggles. JSON and CSV are **unencrypted**; choose a local folder and store these files securely. CSV is for analysis, not restoration.
+
+### Phase 6 — Advanced routines
+- New Routines tab: create and manage repeating or one-time tasks, choose specific weekdays, configure different weekend times, optional category and priority, plus 5/15/30-minute advance reminders. Original at-time reminder and optional grace warning continue. Advance reminders stay within the occurrence's local calendar date.
+- One-time task dates can be selected up to 365 days ahead. Versioned schedules preserve historical recurrence and times: changes start today when the occurrence has not yet become due; an already-due, completed or postponed occurrence keeps its schedule and changes begin tomorrow.
+- Routines → Plan rest days: inclusive vacation range up to 90 days at a time. Rest days suppress task reminders and pause task streaks, while recorded task logs remain accessible. Cancel upcoming rest dates or clear the remaining range. Prayer schedules are independent.
+- Correct or undo a completion from Today task options, Progress date details or All history. Corrections retain planned time and recompute status. Undo restores a pending occurrence and its reminder when still within grace.
+
+### Phase 7 — Offline prayer timetable
+- Settings → Prayer timetable (or Today → Daily prayers): logging-only, calculated, or manual daily times. Calculation uses the locally bundled [Adhan Java library](https://github.com/batoulapps/adhan-java), pinned to Maven artifact `com.batoulapps.adhan:adhan:1.2.1`. No runtime network or location permission.
+- Enter approximate city coordinates manually, use the phone's timezone, select Karachi/Muslim World League/North America/Egyptian/Umm al-Qura methods, Hanafi or standard Asr, high-latitude twilight rule and per-prayer minute adjustments. Karachi/Hanafi are initial selectable settings, not inferred religious preferences. Verify the preview against your local mosque timetable.
+- Manual mode is available if astronomical times cannot be calculated reliably, especially at high latitudes. Defaults are editable placeholders, not a verified timetable. Invalid or unavailable calculated times do not trigger invented alerts. Jumu’ah congregation time must be entered explicitly; it is not derived from Dhuhr.
+- Individual switches for Fajr, Dhuhr, Asr, Maghrib, Isha and Jumu’ah; Friday automatically replaces Dhuhr. Prayer reminders have their own Android channel and a Log prayer action, with duplicate protection, 5-minute catch-up, and reboot/timezone/package-update rescheduling. Late-night Isha logged from the notification retains its scheduled prayer date.
+- Existing prayer completion heatmap, timestamps and manual logging remain available in every mode.
+
+### Update and testing
+Room schema migration 4→5 seeds existing tasks as daily routines, adds historical schedule versions, rest days, prayer configuration/receipts and optional completion timezone. It does not delete existing data. Install the new APK over v0.4 with the same signing certificate; do not uninstall to resolve signing conflicts. The previous branch is still available, but Android/Room cannot safely downgrade the new local database to an older APK.
+
+Run from the project folder:
+```sh
+git push -u origin feature/v0.7-routines-analytics-prayers
+./scripts/download-build.sh
+```
+See [combined release phone checks](docs/usability-review.md#device-test-acceptance-checks-for-combined-phases-57). All Android/Compose/Room compilation and on-device notification checks remain release gates; the local Mac has no Android SDK.
+
 ## Milestone 0.4 — Interactive progress, calendar conflicts and prayers
 
 - Progress tab: contribution-style heatmap with 13-week and one-year views, horizontally scrollable 48dp date cells, selected-day details, task status, reasons, and activity timestamps. All previous completion history remains accessible.
@@ -135,5 +167,7 @@ Android controls notification delivery (permission, channel controls, DND, force
 - 0.2: Settings/theme selection, dashboard, streaks, grace warning, reason presets/notes, and history. Phone testing pending.
 - 0.3: One-tap wake/brush/meal activity log, optional calories/notes, timeline, corrections and undo. Phone testing pending.
 - 0.4: Interactive progress heatmaps, daily prayer log, and Calendar Provider read-only conflict handling. Phone testing pending.
-- 0.5: Weekly on-time percentage, average delay, top reasons and CSV/JSON export.
-- 1.0: Device testing, final polish and release.
+- 0.7 (combined phases 5–7): Analytics, export/restore, recurring and one-time schedules, priorities, rest days, corrections, configurable offline prayer timetable and reminders. Android CI/device testing pending.
+- 0.8: Personal-development modules (Pomodoro, study sessions, goals, habits, journal and widgets).
+- 0.9: Optional motivation system, records, milestones, challenges and animations.
+- 1.0: Device reliability testing, accessibility audit, backup recovery and release polish.

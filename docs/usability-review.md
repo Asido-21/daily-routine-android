@@ -56,3 +56,37 @@ Use these checks before treating a feature branch as a phone-tested release. Thi
 - Select Postpone; validate a suggested free time, reject a busy/past time, confirm the card and reminder update. After postponing, reboot/unlock and verify the new reminder fires; tomorrow returns to the usual time.
 - Confirm a completion after postponement shows both times in Progress/History, with status based on the revised time. Skip and check the reason prompt; grant/revoke calendar permission and confirm normal reminders still work.
 - Update over v0.3 using the same signing key; confirm old tasks, activities, notes, and settings remain. Full Android build and phone testing are required before treating the branch as a release.
+
+
+## Device-test acceptance checks for combined phases 5–7
+
+These checks extend the existing HCI rubric. They are not claims of successful phone testing.
+
+### Installation and data integrity
+- Upgrade over 0.4 using the same stable signing certificate. Check all existing tasks, timestamps, reasons, postponements, activity logs, prayer logs, streaks and theme.
+- Check old tasks remain every-day routines after migration. Verify switching time zone does not change the stored local timestamp for new completion logs.
+- Export CSV and JSON to Android Downloads. Open CSV in a spreadsheet; verify dates, reasons, multiline notes, commas/quotes, activity types, and planned/original/actual times. Upcoming tasks do not appear as missed.
+- Make a JSON backup, create a clearly identifiable temporary test record, restore the backup after checking preview counts, verify the temporary record is gone and backup data matches. Export again before this destructive test if any data is important.
+- Try malformed JSON, wrong format/version, duplicate prayer or task IDs, or unsupported file size; validation must reject before any data is replaced. Cancel Restore; no changes. Check alarm scheduling after a successful restore.
+
+### Analytics
+- Mark one task on time, one late, one skipped, leave one overdue and one upcoming. Verify resolved denominator, average delay (completed tasks only, early = zero), reasons, daily and per-task counts.
+- Toggle 7 and 30 days; inspect selected date in Progress; check planned rest does not lower the rate; prior logs from a rest date still appear in history.
+- Check prayer counts independently of tasks and Friday labels.
+
+### Routines and corrections
+- Create a weekday-only task, a weekend-only task, a daily task with different weekend time, and a one-time task. Check Today lists only today's occurrences. On a non-scheduled day confirm there is no alarm.
+- Edit a future task and confirm the new time alerts. Edit one already due/logged; previous occurrence keeps its time and changes start tomorrow; older days do not gain new requirements.
+- Choose 5/15/30-minute extra reminders and check each selected option, at-time reminder and optional grace warning; finish early and check remaining reminders stop. Android idle mode may delay close-together exact alarms.
+- Schedule vacation for today and future dates; existing logs remain, streak pauses, no task alerts on those dates, prayer reminders unaffected. Remove future rest and verify normal schedule returns. Reboot/unlock while a weekday/one-time task is pending.
+- Correct a completion time/status; verify recalculated analytics, editable reason, and captured occurrence date. Undo with confirmation; verify pending state and no duplicated record.
+
+### Prayer timetable
+- Logging-only remains default; existing five-prayer quick logger works without any settings.
+- Enter manually selected city coordinates and method; compare today's preview and a travel destination with a trusted local mosque timetable. Try an invalid coordinate, switch Asr conventions or method, offsets, high-latitude rule, and on-device time zone. In extreme solar conditions, if unavailable, switch to a locally verified manual timetable rather than silently inventing times.
+- Choose manual test times a few minutes ahead (keep the five times in order). Switch individual reminders, grant Notifications and Alarms & reminders, and check prayer channel. Tap Log prayer from the alert; verify one timestamp/entry. Repeat or tap quickly; no duplicate. Log in the app before the alert and confirm no duplicate reminder.
+- Configure explicit Jumu’ah time; Friday shows Jumu’ah, not Dhuhr. Without a configured Friday congregation time, there is no invented Jumu’ah alert. Check weekends, midnight Isha attribution, boot/unlock and permission revocation.
+- Switch Light/AMOLED themes, enlarge font size, and test TalkBack on tabs, date chips, category/priority controls, analytics and confirmation dialogs. Ensure disabling/restoring has clear feedback and preserves user control.
+
+### Local versus CI validation
+The project contains JVM tests for rule logic, schedule versioning, rest days, analytics/CSV escaping, prayer date handling, manual and real calculated prayer times, and backup round-trip/validation. Local isolated tests can run with extracted model data classes; actual Android compilation, Room-generated schema checks, real Adhan calculation and phone behavior must be verified through the signed CI build and device testing.
