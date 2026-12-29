@@ -48,47 +48,30 @@ internal fun QuickLogOverview(
     isSaving: (LogKind) -> Boolean
 ) {
     val colors = MaterialTheme.colorScheme
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer)
-    ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Quick log", style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (onOpenLog != null) {
-                    TextButton(onClick = onOpenLog, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        Text("View log")
+                Text("Daily log", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (onOpenLog != null) TextButton(onClick = onOpenLog) { Text("History ›") }
+            }
+            listOf(LogKind.WAKE, LogKind.BRUSH, LogKind.BREAKFAST, LogKind.LUNCH, LogKind.DINNER, LogKind.SNACK).chunked(2).forEach { kinds ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    kinds.forEach { kind ->
+                        val latest = todayEntries.firstOrNull { it.kind == kind.name }
+                        ActivityTile(kind, latest, { onLog(kind) }, !isSaving(kind), Modifier.weight(1f))
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                primaryKinds.forEach { kind ->
-                    val latest = todayEntries.firstOrNull {
-                        if (kind == LogKind.MEAL) LogKind.fromStored(it.kind)?.isMeal == true
-                        else it.kind == kind.name
-                    }
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        FilledTonalButton(
-                            onClick = { onLog(kind) }, enabled = !isSaving(kind),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 12.dp)
-                        ) { Text(kind.shortLabel) }
-                        Text(latest?.let { "Last ${activityTime(it)}" } ?: "Not logged",
-                            style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-                            textAlign = TextAlign.Center)
-                    }
-                }
-            }
+            TextButton(onClick = { onLog(LogKind.MEAL) }, enabled = !isSaving(LogKind.MEAL),
+                contentPadding = PaddingValues(horizontal = 4.dp)) { Text("+ Other meal") }
         }
     }
 }
-
 @Composable
 internal fun ActivityLogScreen(
     today: LocalDate,
     dao: ActivityDao,
-    onLog: (LogKind) -> Unit,
+    onLog: (LogKind, LocalDate) -> Unit,
     onEdit: (ActivityEntry) -> Unit,
     onDelete: (ActivityEntry) -> Unit,
     isSaving: (LogKind) -> Boolean,
@@ -97,15 +80,14 @@ internal fun ActivityLogScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val dark = MaterialTheme.colorScheme.background == Color.Black
+    val dark = MaterialTheme.colorScheme.background.isDarkSurface()
     var selection by rememberSaveable { mutableStateOf(today.toString()) }
     val selectedDate = LocalDate.parse(selection).coerceAtMost(today)
     val date = selectedDate.toString()
     val flow = remember(dao, date) { dao.observeDate(date) }
     val records by flow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val entries = records.filter { it.localDate == date }
-    val knownMeals = entries.count { LogKind.fromStored(it.kind)?.isMeal == true && it.caloriesKcal != null }
-    val unknownMeals = entries.count { LogKind.fromStored(it.kind)?.isMeal == true && it.caloriesKcal == null }
+    val entries = remember(records, date) { records.filter { it.localDate == date } }
+    val totals = remember(entries) { NutritionRules.totals(entries) }
 
     LazyColumn(
         modifier.fillMaxSize(),
@@ -114,7 +96,7 @@ internal fun ActivityLogScreen(
     ) {
         item {
             Text("Activity log", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Text("Record real events as they happen.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Your actual day, at your pace.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -145,40 +127,10 @@ internal fun ActivityLogScreen(
                 }
             }
         }
-        if (selectedDate == today) {
-            item {
-                QuickLogOverview(entries, onLog, onOpenLog = null, isSaving = isSaving)
-            }
-            item { PrayerLog(today, entries, onLog, onEdit, isSaving, timetable, onPrayerSettings) }
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Meal types", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    mealKinds.chunked(2).forEach { rowKinds ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            rowKinds.forEach { kind ->
-                                OutlinedButton(
-                                    onClick = { onLog(kind) }, enabled = !isSaving(kind),
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
-                                ) { Text(kind.label) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (knownMeals + unknownMeals > 0) item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Food log", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (knownMeals > 0) Text("${ActivityRules.loggedCalories(entries)} kcal recorded",
-                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    else Text("No calories recorded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${knownMeals + unknownMeals} meal entries • $unknownMeals without calorie values",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
+        item { QuickLogOverview(entries, { onLog(it, selectedDate) }, onOpenLog = null, isSaving = isSaving) }
+        item { PrayerLog(selectedDate, entries, { onLog(it, selectedDate) }, onEdit, isSaving,
+            timetable.takeIf { selectedDate == today }, onPrayerSettings) }
+        if (totals.meals > 0) item { NutritionSummaryCard(totals) }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Timeline", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
@@ -191,7 +143,7 @@ internal fun ActivityLogScreen(
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                 Column(Modifier.padding(18.dp)) {
                     Text("No activities logged", fontWeight = FontWeight.SemiBold)
-                    Text(if (selectedDate == today) "Tap an activity above to record the current time."
+                    Text(if (selectedDate == today) "Choose an activity above, then confirm the time."
                          else "There are no activity entries for this date.",
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -213,7 +165,7 @@ private fun ActivityEntryCard(entry: ActivityEntry, onEdit: () -> Unit, onDelete
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(entry.label(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (isMeal) Text(entry.caloriesKcal?.let { "$it kcal" } ?: "Calories not recorded",
+                    if (isMeal) Text(nutritionLine(entry),
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
                 Text(activityTime(entry), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
@@ -227,97 +179,16 @@ private fun ActivityEntryCard(entry: ActivityEntry, onEdit: () -> Unit, onDelete
                     }
                 }
             }
+            if (isMeal && entry.nutritionSource in listOf("GEMINI_ESTIMATE", "EDITED_ESTIMATE")) Text("Estimated • editable", style = MaterialTheme.typography.labelSmall, color = colors.primary)
             entry.note?.takeIf { it.isNotBlank() }?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 6.dp))
             }
-            if (isMeal && entry.caloriesKcal == null) {
+            if (isMeal) {
                 TextButton(onClick = onEdit, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                    Text("Add optional calories")
+                    Text(if (entry.caloriesKcal == null) "Add meal details" else "View or edit nutrition")
                 }
             }
         }
     }
-}
-
-@Composable
-internal fun ActivityEntryEditor(entry: ActivityEntry, onDismiss: () -> Unit, onSave: (ActivityEntry) -> Unit) {
-    val context = LocalContext.current
-    val dark = MaterialTheme.colorScheme.background == Color.Black
-    val pickerTheme = if (dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert
-    val original = Instant.ofEpochMilli(entry.occurredAt).atZone(ActivityRules.zoneFor(entry))
-    var kind by remember(entry) { mutableStateOf(LogKind.fromStored(entry.kind) ?: LogKind.MEAL) }
-    var date by remember(entry) { mutableStateOf(original.toLocalDate()) }
-    var hour by remember(entry) { mutableIntStateOf(original.hour) }
-    var minute by remember(entry) { mutableIntStateOf(original.minute) }
-    var calories by remember(entry) { mutableStateOf(entry.caloriesKcal?.toString().orEmpty()) }
-    var note by remember(entry) { mutableStateOf(entry.note.orEmpty()) }
-    var showKinds by remember { mutableStateOf(false) }
-    val validCalories = !kind.isMeal || ActivityRules.validCalories(calories)
-    val updated = if (validCalories) runCatching {
-        ActivityRules.edit(entry, kind, date, hour, minute, calories, note)
-    }.getOrNull() else null
-    val future = updated?.occurredAt?.let { it > System.currentTimeMillis() } == true
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Edit activity") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Activity", style = MaterialTheme.typography.labelMedium)
-                Box {
-                    OutlinedButton(onClick = { showKinds = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(kind.label)
-                    }
-                    DropdownMenu(expanded = showKinds, onDismissRequest = { showKinds = false }) {
-                        LogKind.entries.filter { !it.isPrayer || it in PrayerRules.dailyKinds(date) }.forEach { option ->
-                            DropdownMenuItem(text = { Text(option.label) },
-                                onClick = { kind = option; showKinds = false })
-                        }
-                    }
-                }
-                Text("Activity date and time", style = MaterialTheme.typography.labelMedium)
-                OutlinedButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        DatePickerDialog(context, pickerTheme, { _, year, month, day ->
-                            date = LocalDate.of(year, month + 1, day)
-                            kind = PrayerRules.kindForDate(kind, date)
-                        }, date.year, date.monthValue - 1, date.dayOfMonth)
-                            .apply { datePicker.maxDate = System.currentTimeMillis() }.show()
-                    }
-                ) { Text(date.format(dateFormatter)) }
-                OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
-                    TimePickerDialog(context, pickerTheme,
-                        { _, h, m -> hour = h; minute = m }, hour, minute, true).show()
-                }) { Text(String.format(Locale.ROOT, "%02d:%02d", hour, minute)) }
-                if (updated == null && validCalories) Text("This local time is unavailable. Choose a different time.",
-                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                if (future) Text("Activity time cannot be in the future.",
-                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                if (kind.isMeal) {
-                    OutlinedTextField(
-                        value = calories,
-                        onValueChange = { if (it.length <= 6) calories = it },
-                        label = { Text("Calories (optional)") },
-                        suffix = { Text("kcal") },
-                        isError = !validCalories,
-                        supportingText = { Text(if (validCalories) "Leave blank if unknown." else "Enter a whole, non-negative number.") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                OutlinedTextField(
-                    value = note, onValueChange = { if (it.length <= ActivityRules.MAX_NOTE) note = it },
-                    label = { Text(if (kind.isMeal) "Meal details (optional)" else "Note (optional)") },
-                    minLines = 2, maxLines = 3, modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(enabled = updated != null && !future, onClick = { updated?.let(onSave) }) { Text("Save changes") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
 }

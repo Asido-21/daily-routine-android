@@ -75,13 +75,13 @@ object AnalyticsRules {
     fun taskCsv(rows: List<ReportOccurrence>, activities: List<ActivityEntry>, zone: ZoneId): String {
         fun stamp(value: Long?, rowZone: ZoneId) = value?.let { Instant.ofEpochMilli(it).atZone(rowZone).toOffsetDateTime().toString() }
         val header = listOf("date", "type", "task_or_activity", "planned_time", "actual_time", "status", "reason", "note",
-            "original_planned_time", "tracked", "calories_kcal", "captured_at", "recorded_zone")
+            "original_planned_time", "tracked", "calories_kcal", "captured_at", "recorded_zone", "protein_g", "carbs_g", "fat_g", "nutrition_source", "estimate_note")
         return buildString {
             append(header.joinToString(",") { csvCell(it) }).append("\r\n")
             rows.forEach { row ->
                 val rowZone = row.zoneId?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: zone
                 append(listOf(row.date.toString(), "TASK", row.name, stamp(row.plannedAt, rowZone), stamp(row.actualAt, rowZone),
-                    row.status, row.reason, row.note, stamp(row.originalPlannedAt, rowZone), row.tracked.toString(), null, null, row.zoneId)
+                    row.status, row.reason, row.note, stamp(row.originalPlannedAt, rowZone), row.tracked.toString(), null, null, row.zoneId, null, null, null, null, null)
                     .joinToString(",") { csvCell(it) }).append("\r\n")
             }
             activities.forEach { a ->
@@ -89,7 +89,7 @@ object AnalyticsRules {
                 append(listOf(a.localDate, if (LogKind.fromStored(a.kind)?.isPrayer == true) "PRAYER" else "ACTIVITY",
                     a.kind, null, Instant.ofEpochMilli(a.occurredAt).atZone(localZone).toOffsetDateTime().toString(), "LOGGED",
                     null, a.note, null, null, a.caloriesKcal?.toString(),
-                    Instant.ofEpochMilli(a.capturedAt).atZone(localZone).toOffsetDateTime().toString(), a.zoneId)
+                    Instant.ofEpochMilli(a.capturedAt).atZone(localZone).toOffsetDateTime().toString(), a.zoneId, a.proteinG?.toString(), a.carbsG?.toString(), a.fatG?.toString(), a.nutritionSource, a.estimateNote)
                     .joinToString(",") { csvCell(it) }).append("\r\n")
             }
         }

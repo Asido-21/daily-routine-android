@@ -27,7 +27,7 @@ internal fun minuteLabel(minutes: Int): String = String.format(Locale.ROOT, "%02
 @Composable
 internal fun TimeChoice(label: String, minutes: Int, onChange: (Int) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val dark = MaterialTheme.colorScheme.background == Color.Black
+    val dark = MaterialTheme.colorScheme.background.isDarkSurface()
     OutlinedButton(modifier = modifier.heightIn(min = 48.dp), onClick = {
         TimePickerDialog(context, if (dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert,
             { _, h, m -> onChange(h * 60 + m) }, minutes / 60, minutes % 60, true).show()
@@ -38,7 +38,7 @@ internal fun TimeChoice(label: String, minutes: Int, onChange: (Int) -> Unit, mo
 internal fun DateChoice(label: String, date: LocalDate, min: LocalDate?, max: LocalDate?, onChange: (LocalDate) -> Unit,
                         modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val dark = MaterialTheme.colorScheme.background == Color.Black
+    val dark = MaterialTheme.colorScheme.background.isDarkSurface()
     val zone = ZoneId.systemDefault()
     OutlinedButton(modifier = modifier.heightIn(min = 48.dp), onClick = {
         DatePickerDialog(context, if (dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert,

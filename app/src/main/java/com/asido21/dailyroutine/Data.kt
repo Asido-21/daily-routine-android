@@ -51,7 +51,12 @@ data class ActivityEntry(
     val localDate: String,
     val zoneId: String,
     val caloriesKcal: Int? = null,
-    val note: String? = null
+    val note: String? = null,
+    val proteinG: Int? = null,
+    val carbsG: Int? = null,
+    val fatG: Int? = null,
+    val nutritionSource: String? = null,
+    val estimateNote: String? = null
 )
 
 @Dao
@@ -269,13 +274,22 @@ interface RoutineDao {
     suspend fun pruneGraceReceipts(before: Long)
 }
 
-@Database(entities = [DailyTask::class, Completion::class, ReminderReceipt::class, GraceReceipt::class, ActivityEntry::class, TaskPostponement::class, TaskSchedule::class, RestDay::class, PrayerSettings::class, PrayerReceipt::class, FocusTimer::class, StudySession::class, Habit::class, HabitVersion::class, HabitLog::class, GrowthGoal::class, GoalLog::class, JournalEntry::class, MotivationSettings::class, RecoveryDay::class, NudgeReceipt::class], version = 6)
+@Database(entities = [DailyTask::class, Completion::class, ReminderReceipt::class, GraceReceipt::class, ActivityEntry::class, TaskPostponement::class, TaskSchedule::class, RestDay::class, PrayerSettings::class, PrayerReceipt::class, FocusTimer::class, StudySession::class, Habit::class, HabitVersion::class, HabitLog::class, GrowthGoal::class, GoalLog::class, JournalEntry::class, MotivationSettings::class, RecoveryDay::class, NudgeReceipt::class], version = 7)
 abstract class RoutineDatabase : RoomDatabase() {
     abstract fun dao(): RoutineDao
     abstract fun activityDao(): ActivityDao
     abstract fun growthDao(): GrowthDao
 
     companion object {
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE activity_entries ADD COLUMN proteinG INTEGER")
+                db.execSQL("ALTER TABLE activity_entries ADD COLUMN carbsG INTEGER")
+                db.execSQL("ALTER TABLE activity_entries ADD COLUMN fatG INTEGER")
+                db.execSQL("ALTER TABLE activity_entries ADD COLUMN nutritionSource TEXT")
+                db.execSQL("ALTER TABLE activity_entries ADD COLUMN estimateNote TEXT")
+            }
+        }
         val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) = migrateGrowth(db)
         }
@@ -325,7 +339,7 @@ abstract class RoutineDatabase : RoomDatabase() {
 class RoutineApp : Application() {
     val database by lazy {
         Room.databaseBuilder(this, RoutineDatabase::class.java, "routine.db")
-            .addMigrations(RoutineDatabase.MIGRATION_1_2, RoutineDatabase.MIGRATION_2_3, RoutineDatabase.MIGRATION_3_4, RoutineDatabase.MIGRATION_4_5, RoutineDatabase.MIGRATION_5_6).build()
+            .addMigrations(RoutineDatabase.MIGRATION_1_2, RoutineDatabase.MIGRATION_2_3, RoutineDatabase.MIGRATION_3_4, RoutineDatabase.MIGRATION_4_5, RoutineDatabase.MIGRATION_5_6, RoutineDatabase.MIGRATION_6_7).build()
     }
     val dao get() = database.dao()
     val activityDao get() = database.activityDao()

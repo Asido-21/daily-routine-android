@@ -11,8 +11,8 @@ android {
         applicationId = "com.asido21.dailyroutine"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 10
+        versionName = "1.0.0"
     }
     val signingPath = System.getenv("ROUTINE_KEYSTORE_PATH")
     if (!signingPath.isNullOrBlank()) {

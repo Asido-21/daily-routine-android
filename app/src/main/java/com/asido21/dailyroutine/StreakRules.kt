@@ -71,29 +71,29 @@ object StreakRules {
         while (!day.isAfter(today)) {
             val dateText = day.toString()
             val logs = historyByDate[dateText].orEmpty()
-            val eligible = if (dateText in restDays) emptyList() else tracked.filter { (task, created) ->
-                !day.isBefore(created) && (logs.containsKey(task.id) ||
-                    RoutinePlanner.occurs(task, day, RoutinePlanner.scheduleAt(task, day, versions[task.id].orEmpty())))
-            }.map { (task, _) -> RoutinePlanner.atTime(task, day, RoutinePlanner.scheduleAt(task, day, versions[task.id].orEmpty())) }
+            var required = 0
             var onTime = 0
             var done = 0
             var skipped = 0
             var overdue = 0
             var unresolved = 0
-            eligible.forEach { task ->
-                when (logs[task.id]?.status) {
+            if (dateText !in restDays) for ((task, created) in tracked) {
+                if (day < created) continue
+                val log = logs[task.id]
+                val version = RoutinePlanner.scheduleAt(task, day, versions[task.id].orEmpty())
+                if (log == null && !RoutinePlanner.occurs(task, day, version)) continue
+                required++
+                when (log?.status) {
                     "ON_TIME" -> { onTime++; done++ }
                     "LATE" -> done++
                     "SKIPPED" -> skipped++
                     else -> {
                         unresolved++
-                        if (day.isBefore(today) ||
-                            now > CalendarRules.effectivePlan(task, day, zone, overrides[task.id to dateText]) + ScheduleRules.GRACE_MS
-                        ) overdue++
+                        if (day < today || now > RoutinePlanner.plan(task, day, zone, version, overrides[task.id to dateText]) + ScheduleRules.GRACE_MS) overdue++
                     }
                 }
             }
-            val progress = DayProgress(day, eligible.size, done, onTime, skipped, overdue, unresolved)
+            val progress = DayProgress(day, required, done, onTime, skipped, overdue, unresolved)
             days.add(progress)
             // Incomplete today doesn't break yesterday's streak while success is still possible.
             consistency = when {

@@ -59,6 +59,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -67,21 +69,31 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private enum class ThemeMode(val label: String, val detail: String) {
-    SYSTEM("Follow device", "Automatically match Android's theme"),
-    LIGHT("Light", "Clean, neutral surface"),
-    AMOLED("AMOLED dark", "True black background")
+    SYSTEM("Follow device", "Paper by day, midnight by night"),
+    LIGHT("Paper", "Warm ivory · terracotta accents"),
+    MIDNIGHT("Midnight", "Deep slate · lavender accents"),
+    AMOLED("AMOLED", "True black · mint accents"),
+    FOREST("Forest", "Dark pine · luminous green"),
+    LAVENDER("Lavender", "Soft violet · plum accents")
 }
 
 private enum class Screen { TODAY, LOG, GROWTH, HISTORY, ROUTINES, SETTINGS }
 
 class MainActivity : ComponentActivity() {
     private var reasonTarget by mutableStateOf<Pair<Long, String>?>(null)
+    private var logTarget by mutableStateOf<Pair<LogKind, LocalDate>?>(null)
     private var growthTarget by mutableStateOf<String?>(null)
     private var conflictTarget by mutableStateOf<ConflictRequest?>(null)
 
     private fun readReasonTarget(intent: Intent?) {
         val uri = intent?.data ?: return
         if (uri.scheme != "routine") return
+        if (uri.host == "prayer-log") {
+            val k = uri.pathSegments.getOrNull(0)?.let(LogKind::fromStored)?.takeIf { it.isPrayer } ?: return
+            val date = uri.pathSegments.getOrNull(1)?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return
+            if (date in LocalDate.now().minusDays(1)..LocalDate.now()) logTarget = k to date
+            return
+        }
         if (uri.host == "growth" || uri.host == "today") { growthTarget = if (uri.host == "today") "today" else uri.pathSegments.firstOrNull() ?: "home"; return }
         if (uri.host !in listOf("reason", "conflict")) return
         val parts = uri.pathSegments
@@ -102,7 +114,7 @@ class MainActivity : ComponentActivity() {
                     ThemeMode.valueOf(preferences.getString("theme", ThemeMode.SYSTEM.name)!!)
                 }.getOrDefault(ThemeMode.SYSTEM))
             }
-            val dark = themeMode == ThemeMode.AMOLED ||
+            val dark = themeMode in listOf(ThemeMode.AMOLED, ThemeMode.MIDNIGHT, ThemeMode.FOREST) ||
                 (themeMode == ThemeMode.SYSTEM && isSystemInDarkTheme())
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -110,7 +122,9 @@ class MainActivity : ComponentActivity() {
                     isAppearanceLightNavigationBars = !dark
                 }
             }
-            RoutineTheme(dark) {
+            var motion by remember { mutableStateOf(preferences.getBoolean("motion", true)) }
+            RoutineTheme(themeMode, dark) {
+                CompositionLocalProvider(LocalRoutineMotion provides motion) {
                 RoutineScreen(
                     themeMode = themeMode,
                     onThemeChange = {
@@ -120,8 +134,11 @@ class MainActivity : ComponentActivity() {
                     reasonTarget = reasonTarget,
                     onReasonTargetHandled = { reasonTarget = null },
                     conflictTarget = conflictTarget,
-                    onConflictTargetHandled = { conflictTarget = null }, growthTarget = growthTarget, onGrowthTargetHandled = { growthTarget = null }
+                    onConflictTargetHandled = { conflictTarget = null }, growthTarget = growthTarget, onGrowthTargetHandled = { growthTarget = null },
+                    motion = motion, onMotionChange = { motion = it; preferences.edit().putBoolean("motion", it).apply() },
+                    logTarget = logTarget, onLogTargetHandled = { logTarget = null }
                 )
+                }
             }
         }
     }
@@ -134,27 +151,37 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun RoutineTheme(dark: Boolean, content: @Composable () -> Unit) {
-    val palette = if (dark) darkColorScheme(
-        primary = Color(0xFFA7E6BD), onPrimary = Color(0xFF073B25),
-        primaryContainer = Color(0xFF122D20), onPrimaryContainer = Color(0xFFB7E8C7),
-        secondary = Color(0xFFE3BE7D), secondaryContainer = Color(0xFF352B1B),
-        onSecondaryContainer = Color(0xFFF5D49A),
-        background = Color.Black, surface = Color.Black,
-        surfaceContainer = Color(0xFF121613), surfaceContainerHigh = Color(0xFF1C221E),
-        onSurface = Color(0xFFE8EDE9), onSurfaceVariant = Color(0xFFA3B0A7),
-        outlineVariant = Color(0xFF303C34)
-    ) else lightColorScheme(
-        primary = Color(0xFF21694A), onPrimary = Color.White,
-        primaryContainer = Color(0xFFD5EFDE), onPrimaryContainer = Color(0xFF113C28),
-        secondary = Color(0xFF815612), secondaryContainer = Color(0xFFFFE6BA),
-        onSecondaryContainer = Color(0xFF5A3A09),
-        background = Color(0xFFF7F8F5), surface = Color(0xFFF7F8F5),
-        surfaceContainer = Color.White, surfaceContainerHigh = Color(0xFFE8EDE8),
-        onSurface = Color(0xFF17231B), onSurfaceVariant = Color(0xFF536357),
-        outlineVariant = Color(0xFFD5E0D7)
-    )
-    MaterialTheme(colorScheme = palette, content = content)
+private fun RoutineTheme(mode: ThemeMode, dark: Boolean, content: @Composable () -> Unit) {
+    val palette = when {
+        mode == ThemeMode.AMOLED -> darkColorScheme(primary = Color(0xFFA0EDBC), onPrimary = Color(0xFF063C24),
+            primaryContainer = Color(0xFF132D21), onPrimaryContainer = Color(0xFFCCF8DD), secondary = Color(0xFFFFCA91),
+            secondaryContainer = Color(0xFF38281B), onSecondaryContainer = Color(0xFFFFDFC2), tertiary = Color(0xFFCEB9FF),
+            background = Color.Black, surface = Color.Black, surfaceContainer = Color(0xFF151918), surfaceContainerHigh = Color(0xFF222827),
+            onSurface = Color(0xFFF1F3F1), onSurfaceVariant = Color(0xFFB9C2BC), outlineVariant = Color(0xFF35403A))
+        mode == ThemeMode.FOREST -> darkColorScheme(primary = Color(0xFFBDFE83), onPrimary = Color(0xFF17320A),
+            primaryContainer = Color(0xFF24452C), onPrimaryContainer = Color(0xFFD9FFBE), secondary = Color(0xFFF6C585),
+            secondaryContainer = Color(0xFF40331E), tertiary = Color(0xFFC8BBFF), background = Color(0xFF101C16),
+            surface = Color(0xFF101C16), surfaceContainer = Color(0xFF1D3025), surfaceContainerHigh = Color(0xFF2D4235),
+            onSurface = Color(0xFFEEF7E9), onSurfaceVariant = Color(0xFFBACDBD), outlineVariant = Color(0xFF3D5343))
+        dark -> darkColorScheme(primary = Color(0xFFCFBBFF), onPrimary = Color(0xFF30205A),
+            primaryContainer = Color(0xFF342A4D), onPrimaryContainer = Color(0xFFEDE4FF), secondary = Color(0xFFFFBA8B),
+            secondaryContainer = Color(0xFF493026), onSecondaryContainer = Color(0xFFFFDCCC), tertiary = Color(0xFF9DE4B5),
+            background = Color(0xFF15161D), surface = Color(0xFF15161D), surfaceContainer = Color(0xFF20222C),
+            surfaceContainerHigh = Color(0xFF2F313E), onSurface = Color(0xFFF1EEF6), onSurfaceVariant = Color(0xFFC5C0CE), outlineVariant = Color(0xFF3C3D4C))
+        mode == ThemeMode.LAVENDER -> lightColorScheme(primary = Color(0xFF7150A4), onPrimary = Color.White,
+            primaryContainer = Color(0xFFE9DEFF), onPrimaryContainer = Color(0xFF3C265A), secondary = Color(0xFFAD4C64),
+            secondaryContainer = Color(0xFFFFDCE4), tertiary = Color(0xFF276E55), background = Color(0xFFF7F3FC),
+            surface = Color(0xFFF7F3FC), surfaceContainer = Color.White, surfaceContainerHigh = Color(0xFFEDE8F3),
+            onSurface = Color(0xFF211B2D), onSurfaceVariant = Color(0xFF62596F), outlineVariant = Color(0xFFE1D8EB))
+        else -> lightColorScheme(primary = Color(0xFF9D461F), onPrimary = Color.White,
+            primaryContainer = Color(0xFFFFE6D2), onPrimaryContainer = Color(0xFF4B2B19), secondary = Color(0xFF336A58),
+            secondaryContainer = Color(0xFFD7EEE3), onSecondaryContainer = Color(0xFF173E30), tertiary = Color(0xFF7857A4),
+            background = Color(0xFFF9F6F0), surface = Color(0xFFF9F6F0), surfaceContainer = Color.White,
+            surfaceContainerHigh = Color(0xFFF0EBE2), onSurface = Color(0xFF2B2825), onSurfaceVariant = Color(0xFF6B625A), outlineVariant = Color(0xFFE5DDD2))
+    }
+    MaterialTheme(colorScheme = palette, shapes = Shapes(
+        extraSmall = RoundedCornerShape(10.dp), small = RoundedCornerShape(14.dp), medium = RoundedCornerShape(18.dp),
+        large = RoundedCornerShape(24.dp), extraLarge = RoundedCornerShape(30.dp)), content = content)
 }
 
 private fun formatTime(hour: Int, minute: Int) = String.format(Locale.ROOT, "%02d:%02d", hour, minute)
@@ -174,7 +201,8 @@ private fun RoutineScreen(
     onReasonTargetHandled: () -> Unit,
     conflictTarget: ConflictRequest?,
     onConflictTargetHandled: () -> Unit,
-    growthTarget: String?, onGrowthTargetHandled: () -> Unit
+    growthTarget: String?, onGrowthTargetHandled: () -> Unit,
+    motion: Boolean, onMotionChange: (Boolean) -> Unit, logTarget: Pair<LogKind, LocalDate>?, onLogTargetHandled: () -> Unit
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as RoutineApp
@@ -182,13 +210,13 @@ private fun RoutineScreen(
     val activityDao = app.activityDao
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val allTasks by dao.observeAllTasks().collectAsStateWithLifecycle(initialValue = emptyList())
-    val history by dao.observeHistory().collectAsStateWithLifecycle(initialValue = emptyList())
-    val postponements by dao.observePostponements().collectAsStateWithLifecycle(initialValue = emptyList())
-    val schedules by dao.observeSchedules().collectAsStateWithLifecycle(initialValue = emptyList())
-    val restDays by dao.observeRestDays().collectAsStateWithLifecycle(initialValue = emptyList())
+    val allTasks by remember(dao) { dao.observeAllTasks() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val history by remember(dao) { dao.observeHistory() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val postponements by remember(dao) { dao.observePostponements() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val schedules by remember(dao) { dao.observeSchedules() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val restDays by remember(dao) { dao.observeRestDays() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val restSet = remember(restDays) { restDays.map { it.date }.toSet() }
-    val storedPrayer by dao.observePrayerSettings().collectAsStateWithLifecycle(initialValue = null)
+    val storedPrayer by remember(dao) { dao.observePrayerSettings() }.collectAsStateWithLifecycle(initialValue = null)
     val prayerSettings = storedPrayer ?: PrayerSettings()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val zone = ZoneId.systemDefault()
@@ -196,24 +224,32 @@ private fun RoutineScreen(
     val date = today.toString()
     val todayActivityFlow = remember(date) { activityDao.observeDate(date) }
     val loadedTodayActivities by todayActivityFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val todayActivities = loadedTodayActivities.filter { it.localDate == date }
-    val byTask = history.filter { it.date == date }.associateBy { it.taskId }
-    val todayPostponements = postponements.filter { it.date == date }.associateBy { it.taskId }
-    val tasks = StreakRules.eligibleTasks(allTasks, history, today, schedules, restSet)
+    val todayActivities = remember(loadedTodayActivities, date) { loadedTodayActivities.filter { it.localDate == date } }
+    val byTask = remember(history, date) { history.filter { it.date == date }.associateBy { it.taskId } }
+    val todayPostponements = remember(postponements, date) { postponements.filter { it.date == date }.associateBy { it.taskId } }
+    val tasks = remember(allTasks, byTask, today, schedules, restSet, todayPostponements, zone) { StreakRules.eligibleTasks(allTasks, byTask.values.toList(), today, schedules, restSet)
         .filter { it.active || byTask.containsKey(it.id) }
         .sortedWith(compareBy<DailyTask> { CalendarRules.effectivePlan(it, today, zone, todayPostponements[it.id]) }
-            .thenByDescending { RoutinePlanner.scheduleAt(it, today, schedules).priority })
+            .thenByDescending { RoutinePlanner.scheduleAt(it, today, schedules).priority }) }
     val prayerPlan = remember(prayerSettings, today, zone) {
         if (prayerSettings.mode == "OFF") null else PrayerTimetable.calculate(prayerSettings, today, zone)
     }
-    val streak = remember(allTasks, history, postponements, today, now, zone, schedules, restSet) {
-        StreakRules.summarize(allTasks, history, today, now, zone, postponements, schedules, restSet)
+    val overdueKey = remember(tasks, byTask, todayPostponements, today, now, zone) {
+        tasks.count { byTask[it.id] == null && now > CalendarRules.effectivePlan(it, today, zone, todayPostponements[it.id]) + ScheduleRules.GRACE_MS }
     }
-    val progress = streak.days.last()
-    val pendingReasons = history.filter { it.reasonPending }
+    val blankDay = remember(today) { DayProgress(today, 0, 0, 0, 0, 0, 0) }
+    val streak by produceState(StreakSummary(0, 0, 0, 0, listOf(blankDay)), allTasks, history, postponements, today, overdueKey, zone, schedules, restSet) {
+        val result = withContext(Dispatchers.Default) {
+            StreakRules.summarize(allTasks, history, today, now, zone, postponements, schedules, restSet)
+        }
+        value = result
+    }
+    val progress = streak.days.lastOrNull { it.date == today } ?: blankDay
+    val pendingReasons = remember(history) { history.filter { it.reasonPending } }
     var screen by remember { mutableStateOf(Screen.TODAY) }
     var growthPage by remember { mutableStateOf(GrowthPage.HOME) }
-    val growth = growthState(app)
+    val storedTimer by remember(app) { app.growthDao.observeTimer() }.collectAsStateWithLifecycle(null)
+    val timer = storedTimer ?: FocusTimer()
     val growthHolder = rememberSaveableStateHolder()
     LaunchedEffect(growthTarget) {
         if (growthTarget != null) {
@@ -223,7 +259,7 @@ private fun RoutineScreen(
         }
     }
     LaunchedEffect(history, todayActivities, schedules, allTasks, restDays, date) { RoutineWidgets.refresh(context) }
-    BackHandler(screen == Screen.LOG) { screen = Screen.TODAY }
+    BackHandler(screen == Screen.LOG || screen == Screen.ROUTINES) { screen = Screen.TODAY }
     var showAllHistory by remember { mutableStateOf(false) }
     var showAnalytics by remember { mutableStateOf(false) }
     var showPrayerSettings by remember { mutableStateOf(false) }
@@ -253,7 +289,9 @@ private fun RoutineScreen(
     var activityEditor by remember { mutableStateOf<ActivityEntry?>(null) }
     var activityDelete by remember { mutableStateOf<ActivityEntry?>(null) }
     val savingKinds = remember { mutableStateListOf<LogKind>() }
-    val lastQuickTap = remember { mutableMapOf<LogKind, Long>() }
+    var activitySaving by remember { mutableStateOf(false) }
+    var activitySaveError by remember { mutableStateOf<String?>(null) }
+    var clockOpen by remember { mutableStateOf(false) }
     var didAutoPrompt by remember { mutableStateOf(false) }
     val savingTasks = remember { mutableStateListOf<Long>() }
     var exact by remember { mutableStateOf(AlarmScheduler.permitted(context)) }
@@ -324,10 +362,12 @@ private fun RoutineScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(10_000L)
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(30_000L - now % 30_000L)
+            }
         }
     }
     LaunchedEffect(calendarEnabled, today, zone, lifecycle) {
@@ -348,9 +388,9 @@ private fun RoutineScreen(
         if (target != null && (target.date != date || byTask[target.taskId] != null ||
                 tasks.none { it.id == target.taskId })) conflictDialog = null
     }
-    LaunchedEffect(conflictTarget, tasks, byTask, date, reasonEditor, activityEditor, activityDelete, editor, archive) {
+    LaunchedEffect(conflictTarget, tasks, byTask, date, reasonEditor, activityEditor, activityDelete, clockOpen, editor, archive) {
         val target = conflictTarget
-        if (target != null && reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null) {
+        if (target != null && !clockOpen && reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null) {
             if (target.date != date || byTask[target.taskId] != null) {
                 onConflictTargetHandled()
                 snackbar.showSnackbar("This task is no longer pending today.")
@@ -368,9 +408,9 @@ private fun RoutineScreen(
             }
         }
     }
-    LaunchedEffect(history, reasonTarget, reasonEditor, activityEditor, activityDelete, editor, archive, conflictDialog, conflictTarget,
+    LaunchedEffect(history, reasonTarget, reasonEditor, activityEditor, activityDelete, clockOpen, editor, archive, conflictDialog, conflictTarget,
         correction, planningRest, removeRest, clearRest, busyTransfer, restorePreview) {
-        if (correction == null && !planningRest && removeRest == null && !clearRest && !busyTransfer && restorePreview == null && reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null && conflictDialog == null && conflictTarget == null) {
+        if (correction == null && !planningRest && removeRest == null && !clearRest && !busyTransfer && restorePreview == null && !clockOpen && reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null && conflictDialog == null && conflictTarget == null) {
             val target = reasonTarget
             val requested = if (target == null) null else history.find {
                 it.taskId == target.first && it.date == target.second && it.status != "ON_TIME"
@@ -434,50 +474,76 @@ private fun RoutineScreen(
             LogKind.fromStored(it.kind)?.let { PrayerRules.kindForDate(it, day) } == kind }
     }
 
-    fun logActivity(kind: LogKind) {
-        val tapClock = SystemClock.elapsedRealtime()
-        val previousTap = lastQuickTap[kind]
-        if (savingKinds.contains(kind) || (previousTap != null && tapClock - previousTap < 1000L)) return
-        lastQuickTap[kind] = tapClock
-        savingKinds.add(kind)
-        // Capture the timestamp on the tap, before asynchronous database work begins.
-        val entry = ActivityRules.makeEntry(kind, System.currentTimeMillis(), ZoneId.systemDefault())
+    fun saveActivity(entry: ActivityEntry) {
+        if (activitySaving) return
+        val kind = LogKind.fromStored(entry.kind) ?: return
+        activitySaveError = null; activitySaving = true; savingKinds.add(kind)
         scope.launch {
-            val id = try {
+            val result = try {
                 app.database.withTransaction {
-                    if (prayerDuplicate(entry)) null else activityDao.insert(entry)
+                    if (prayerDuplicate(entry)) -1L
+                    else if (entry.id == 0L) activityDao.insert(entry)
+                    else if (activityDao.update(entry) == 1) entry.id else 0L
                 }
-            } catch (exception: CancellationException) {
-                throw exception
-            } catch (exception: Exception) {
-                snackbar.currentSnackbarData?.dismiss()
-                snackbar.showSnackbar("Couldn't save activity. Try again.")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { -2L }
+            finally { activitySaving = false; savingKinds.remove(kind) }
+            if (result <= 0L) {
+                val message = when (result) {
+                    -1L -> "That prayer is already logged on this date."
+                    -2L -> "Couldn't save activity. Try again."
+                    else -> "Entry no longer exists."
+                }
+                if (activityEditor != null) activitySaveError = message
+                else { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar(message) }
                 return@launch
-            } finally {
-                savingKinds.remove(kind)
             }
-            if (id == null) {
-                snackbar.currentSnackbarData?.dismiss()
-                snackbar.showSnackbar("This prayer is already logged for today.")
-                return@launch
-            }
-            val saved = entry.copy(id = id)
-            if (kind.isPrayer) {
-                LogKind.fromStored(saved.kind)?.let { PrayerAlarmScheduler.cancelNotification(context, it) }
-                PrayerAlarmScheduler.reschedule(context)
+            activityEditor = null
+            val saved = entry.copy(id = result)
+            if (kind.isPrayer || entry.id != 0L) {
+                if (kind.isPrayer) PrayerAlarmScheduler.cancelNotification(context, kind)
+                runCatching { PrayerAlarmScheduler.reschedule(context) }
             }
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             snackbar.currentSnackbarData?.dismiss()
-            val result = snackbar.showSnackbar(
-                message = "${LogKind.fromStored(entry.kind)?.label ?: kind.label} logged at ${activityTime(saved)}",
-                actionLabel = "Undo",
-                duration = SnackbarDuration.Long
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                activityDao.delete(id)
+            val response = snackbar.showSnackbar(
+                if (entry.id == 0L) "${kind.label} logged at ${activityTime(saved)}" else "Activity updated",
+                actionLabel = if (entry.id == 0L) "Undo" else null, duration = SnackbarDuration.Long)
+            if (response == SnackbarResult.ActionPerformed && entry.id == 0L) {
+                activityDao.delete(result)
                 if (kind.isPrayer) PrayerAlarmScheduler.reschedule(context)
                 snackbar.showSnackbar("Activity log undone", duration = SnackbarDuration.Short)
             }
+        }
+    }
+
+    val darkPicker = MaterialTheme.colorScheme.background.isDarkSurface()
+    fun logActivity(kind: LogKind, day: LocalDate = today) {
+        if (clockOpen || activitySaving || activityEditor != null) return
+        activitySaveError = null
+        val z = ZoneId.systemDefault()
+        val wall = ZonedDateTime.now(z)
+        if (kind.isMeal) {
+            // Dates chosen in Log are respected; nothing is saved until the form is confirmed.
+            val proposed = day.atTime(wall.hour, wall.minute).atZone(z).toInstant().toEpochMilli()
+            activityEditor = ActivityRules.makeEntry(kind, proposed, z).copy(capturedAt = wall.toInstant().toEpochMilli())
+        } else {
+            clockOpen = true
+            val picker = if (darkPicker) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert
+            TimePickerDialog(context, picker, { _, hour, minute ->
+                val result = runCatching { ActivityRules.atChosenTime(kind, day, hour, minute, System.currentTimeMillis(), z) }
+                result.onSuccess(::saveActivity).onFailure { scope.launch { snackbar.showSnackbar("Choose a valid time that has already occurred.") } }
+            }, wall.hour, wall.minute, true).apply { setOnDismissListener { clockOpen = false } }.show()
+        }
+    }
+    LaunchedEffect(logTarget, activityEditor, activitySaving, clockOpen) {
+        val target = logTarget ?: return@LaunchedEffect
+        if (activityEditor == null && !activitySaving && !clockOpen) {
+            screen = Screen.LOG
+            onLogTargetHandled()
+            if (target.second == today) logActivity(target.first, today)
+            else activityEditor = ActivityRules.makeEntry(target.first, System.currentTimeMillis(), ZoneId.systemDefault())
+                .copy(kind = target.first.name, localDate = target.second.toString())
         }
     }
 
@@ -486,14 +552,14 @@ private fun RoutineScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                NavigationBarItem(selected = screen == Screen.TODAY || screen == Screen.LOG, onClick = { screen = Screen.TODAY },
+                NavigationBarItem(selected = screen == Screen.TODAY || screen == Screen.ROUTINES, onClick = { screen = Screen.TODAY },
                     icon = { Icon(Icons.Default.Home, contentDescription = null) }, label = { Text("Today") })
+                NavigationBarItem(selected = screen == Screen.LOG, onClick = { screen = Screen.LOG },
+                    icon = { Icon(Icons.Default.List, contentDescription = null) }, label = { Text("Log") })
                 NavigationBarItem(selected = screen == Screen.GROWTH, onClick = { screen = Screen.GROWTH; growthPage = GrowthPage.HOME },
-                    icon = { Icon(Icons.Default.List, contentDescription = null) }, label = { Text("Growth") })
+                    icon = { Icon(Icons.Default.Check, contentDescription = null) }, label = { Text("Growth") })
                 NavigationBarItem(selected = screen == Screen.HISTORY, onClick = { screen = Screen.HISTORY; showAllHistory = false; showAnalytics = false },
                     icon = { Icon(Icons.Default.DateRange, contentDescription = null) }, label = { Text("Progress") })
-                NavigationBarItem(selected = screen == Screen.ROUTINES, onClick = { screen = Screen.ROUTINES },
-                    icon = { Icon(Icons.Default.Check, contentDescription = null) }, label = { Text("Routines") })
                 NavigationBarItem(selected = screen == Screen.SETTINGS, onClick = { screen = Screen.SETTINGS; showPrayerSettings = false },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) }, label = { Text("Settings") })
             }
@@ -515,22 +581,8 @@ private fun RoutineScreen(
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                item {
-                    Text(today.format(DateTimeFormatter.ofPattern("EEEE, d MMMM")),
-                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Text("Today", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                }
+                item { TodayHeading(today, progress.allDone) }
                 item { StreakCard(streak, progress, today) }
-                item {
-                    OutlinedButton(onClick = { growthPage = GrowthPage.FOCUS; screen = Screen.GROWTH }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (growth.timer.phase == "IDLE") "Focus timer" else "Return to focus timer")
-                    }
-                }
-                item { QuickLogOverview(todayActivities, ::logActivity, onOpenLog = { screen = Screen.LOG },
-                    isSaving = { savingKinds.contains(it) }) }
-                item { PrayerLog(today, todayActivities, ::logActivity, { activityEditor = it },
-                    { savingKinds.contains(it) }, prayerPlan,
-                    { screen = Screen.SETTINGS; showPrayerSettings = true }) }
                 if (!exact || !notifications) item {
                     PermissionCard(exact, notifications, ::notificationSettings, ::exactSettings)
                 }
@@ -570,8 +622,7 @@ private fun RoutineScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Your routine", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f))
-                        Text("${progress.logged}/${progress.required} logged", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = { screen = Screen.ROUTINES }) { Text("Manage ›") }
                     }
                 }
                 if (tasks.isEmpty()) item {
@@ -595,12 +646,18 @@ private fun RoutineScreen(
                         onCorrect = { byTask[task.id]?.let { correction = it } }
                     )
                 }
+                item { FocusShortcut(timer) { growthPage = GrowthPage.FOCUS; screen = Screen.GROWTH } }
+                item { QuickLogOverview(todayActivities, { logActivity(it) }, onOpenLog = { screen = Screen.LOG },
+                    isSaving = { savingKinds.contains(it) }) }
+                item { PrayerLog(today, todayActivities, { logActivity(it) }, { activitySaveError = null; activityEditor = it },
+                    { savingKinds.contains(it) }, prayerPlan,
+                    { screen = Screen.SETTINGS; showPrayerSettings = true }) }
             }
             Screen.GROWTH -> growthHolder.SaveableStateProvider(growthPage.name) {
-                GrowthScreen(growthPage, { growthPage = it }, growth, today, history, Modifier.padding(padding))
+                GrowthScreen(growthPage, { growthPage = it }, growthState(app), today, history, Modifier.padding(padding))
             }
-            Screen.LOG -> ActivityLogScreen(today = today, dao = activityDao, onLog = ::logActivity,
-                onEdit = { activityEditor = it }, onDelete = { activityDelete = it },
+            Screen.LOG -> ActivityLogScreen(today = today, dao = activityDao, onLog = { kind, day -> logActivity(kind, day) },
+                onEdit = { activitySaveError = null; activityEditor = it }, onDelete = { activityDelete = it },
                 isSaving = { savingKinds.contains(it) }, timetable = prayerPlan,
                 onPrayerSettings = { screen = Screen.SETTINGS; showPrayerSettings = true },
                 modifier = Modifier.padding(padding))
@@ -632,7 +689,8 @@ private fun RoutineScreen(
                     ReminderPreferences.setGraceWarning(context, enabled)
                     scope.launch { AlarmScheduler.rescheduleAll(context) }
                 }, calendarEnabled, calendarGranted, ::toggleCalendar,
-                onPrayerSettings = { showPrayerSettings = true },
+                onPrayerSettings = { showPrayerSettings = true }, onRoutines = { screen = Screen.ROUTINES },
+                motion = motion, onMotionChange = onMotionChange,
                 onCsv = { csvExport.launch("daily-routine-$today.csv") },
                 onBackup = { jsonExport.launch("daily-routine-backup-$today.json") },
                 onRestore = { openBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
@@ -825,21 +883,7 @@ private fun RoutineScreen(
         })
     }
     activityEditor?.let { entry ->
-        ActivityEntryEditor(entry, onDismiss = { activityEditor = null }, onSave = { changed ->
-            activityEditor = null
-            scope.launch {
-                val result = app.database.withTransaction {
-                    if (prayerDuplicate(changed)) -1 else activityDao.update(changed)
-                }
-                if (result == 1) PrayerAlarmScheduler.reschedule(context)
-                snackbar.currentSnackbarData?.dismiss()
-                snackbar.showSnackbar(when (result) {
-                    1 -> "Activity updated"
-                    -1 -> "That prayer is already logged on this date."
-                    else -> "Entry no longer exists."
-                })
-            }
-        })
+        ActivityEntryEditor(entry, saving = activitySaving, saveError = activitySaveError, onDismiss = { if (!activitySaving) { activityEditor = null; activitySaveError = null } }, onSave = ::saveActivity)
     }
     activityDelete?.let { entry ->
         AlertDialog(
@@ -876,64 +920,54 @@ private fun RoutineScreen(
 @Composable
 private fun StreakCard(streak: StreakSummary, progress: DayProgress, today: LocalDate) {
     val colors = MaterialTheme.colorScheme
+    val green = accentTint(1)
     val fraction by animateFloatAsState(
-        targetValue = if (progress.required == 0) 0f else progress.onTime.toFloat() / progress.required,
-        animationSpec = tween(500), label = "daily progress"
-    )
-    Card(shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer)) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (progress.required == 0) 0f else progress.done.toFloat() / progress.required,
+        animationSpec = tween(if (LocalRoutineMotion.current) 450 else 0), label = "daily progress")
+    val lastWeek = remember(streak.days, today) { streak.days.takeLast(7).associateBy { it.date } }
+    Card(shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer)) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("PUNCTUALITY STREAK", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text("${streak.punctuality}", style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.Bold)
-                        Text(if (streak.punctuality == 1) " day" else " days", modifier = Modifier.padding(bottom = 8.dp),
-                            style = MaterialTheme.typography.titleMedium)
-                    }
-                    Text("Best: ${streak.bestPunctuality} days", style = MaterialTheme.typography.bodySmall)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Today's plan", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+                    Text("${progress.done} / ${progress.required}", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                    Text(if (progress.required == 0) "No tasks scheduled" else "${progress.onTime} completed on time",
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(76.dp)) {
-                    CircularProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxSize(),
-                        strokeWidth = 7.dp, color = colors.primary, trackColor = colors.onPrimaryContainer.copy(alpha = 0.13f))
-                    Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(84.dp)) {
+                    CircularProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxSize(), strokeWidth = 8.dp,
+                        color = green, trackColor = green.copy(alpha = .14f))
+                    Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
             }
-            val message = when {
-                progress.perfect -> "Perfect day. Keep the momentum tomorrow."
-                progress.required == 0 -> "No scheduled tasks today. Your streak is paused."
-                !progress.punctualityStillPossible -> "A fresh punctuality streak starts tomorrow."
-                progress.unresolved > 0 -> "${progress.onTime}/${progress.required} on time. Your streak is still in reach."
-                else -> "Keep going."
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(color = accentTint(0).copy(alpha = .12f), shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) {
+                    Column(Modifier.padding(12.dp)) { Text("On-time streak", style = MaterialTheme.typography.labelMedium)
+                        Text("${streak.punctuality} days", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = accentTint(0))
+                        Text("Best ${streak.bestPunctuality}", style = MaterialTheme.typography.labelSmall) }
+                }
+                Surface(color = green.copy(alpha = .12f), shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f)) {
+                    Column(Modifier.padding(12.dp)) { Text("Completion streak", style = MaterialTheme.typography.labelMedium)
+                        Text("${streak.consistency} days", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = green)
+                        Text("Best ${streak.bestConsistency}", style = MaterialTheme.typography.labelSmall) }
+                }
             }
-            Text(message, style = MaterialTheme.typography.bodyMedium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                repeat(7) { index ->
-                    val day = today.minusDays((6 - index).toLong())
-                    val info = streak.days.find { it.date == day }
+                repeat(7) { i ->
+                    val day = today.minusDays((6-i).toLong())
+                    val info = lastWeek[day]
                     val perfect = info?.perfect == true
-                    val partial = info?.logged?.let { it > 0 } == true
-                    val dotColor = when {
-                        perfect -> colors.primary
-                        partial -> colors.secondary
-                        else -> colors.onPrimaryContainer.copy(alpha = .14f)
-                    }
+                    val partial = (info?.logged ?: 0) > 0
+                    val tint = when { perfect -> green; partial -> accentTint(0); else -> colors.surfaceContainerHigh }
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(day.format(DateTimeFormatter.ofPattern("EEEEE")), style = MaterialTheme.typography.labelSmall)
-                        Box(Modifier.size(30.dp).background(dotColor, CircleShape), contentAlignment = Alignment.Center) {
-                            if (perfect) Icon(Icons.Default.Check, contentDescription = "Perfect day",
-                                tint = colors.onPrimary, modifier = Modifier.size(18.dp))
-                            else Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.labelSmall,
-                                color = if (partial) colors.onSecondary else colors.onPrimaryContainer)
+                        Text(day.format(DateTimeFormatter.ofPattern("EEEEE")), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        Box(Modifier.size(30.dp).background(if (perfect || partial) tint.copy(alpha = .16f) else tint, RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center) {
+                            if (perfect) Icon(Icons.Default.Check, contentDescription = "Perfect day", tint = green, modifier = Modifier.size(17.dp))
+                            else Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.labelSmall, color = if (partial) tint else colors.onSurface)
                         }
                     }
                 }
-            }
-            HorizontalDivider(color = colors.onPrimaryContainer.copy(alpha = .14f))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Completion streak", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                Text("${streak.consistency} days", fontWeight = FontWeight.SemiBold)
-                Text("  •  Best ${streak.bestConsistency}", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -981,10 +1015,14 @@ private fun TaskCard(
     val due = completion == null && now >= planned && now <= planned + ScheduleRules.GRACE_MS
     val overdue = completion == null && now > planned + ScheduleRules.GRACE_MS
     val palette = MaterialTheme.colorScheme
-    val cardColor by animateColorAsState(
-        if (completion?.status == "ON_TIME") palette.primaryContainer.copy(alpha = .65f) else palette.surfaceContainer,
-        animationSpec = tween(300), label = "completion"
-    )
+    val tint = when {
+        completion?.status == "ON_TIME" -> accentTint(1)
+        completion?.status == "LATE" || due -> accentTint(0)
+        overdue || completion?.status == "SKIPPED" -> palette.error
+        else -> accentTint(2)
+    }
+    val cardColor = if (completion?.status == "ON_TIME") tint.copy(alpha=.08f) else palette.surfaceContainer
+
     val status = if (completion != null) {
         when (completion.status) {
             "ON_TIME" -> "On time"
@@ -999,14 +1037,14 @@ private fun TaskCard(
     }
     var menu by remember { mutableStateOf(false) }
     Card(colors = CardDefaults.cardColors(containerColor = cardColor), shape = RoundedCornerShape(18.dp)) {
-        Column(Modifier.fillMaxWidth().animateContentSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(horizontalAlignment = Alignment.Start, modifier = Modifier.width(66.dp)) {
-                    Text(calendarTime(completion?.plannedAt ?: planned, completion?.let(::completionZone) ?: ZoneId.systemDefault()), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(if (postponement != null) "Today only" else if (schedule.oneTimeDate != null) "Once" else "Routine", color = palette.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                Surface(color = tint.copy(alpha = .13f), shape = RoundedCornerShape(14.dp), modifier = Modifier.width(66.dp)) {
+                    Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(calendarTime(completion?.plannedAt ?: planned, completion?.let(::completionZone) ?: ZoneId.systemDefault()), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = tint)
+                        Text(if (postponement != null) "Moved" else if (schedule.oneTimeDate != null) "Once" else "Routine", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
-                Box(Modifier.height(40.dp).width(2.dp).background(
-                    if (overdue) palette.error else if (due) palette.secondary else palette.primary.copy(alpha = .55f)))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(task.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
@@ -1014,7 +1052,7 @@ private fun TaskCard(
                     if (schedule.category.isNotBlank() || schedule.priority == 2) Text(
                         listOfNotNull(schedule.category.takeIf { it.isNotBlank() }, "High priority".takeIf { schedule.priority == 2 }).joinToString(" • "),
                         color = palette.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                    Text(status, color = if (overdue) palette.error else palette.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text(status, color = tint, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
                 }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Task options") }
@@ -1064,7 +1102,8 @@ private fun SettingsScreen(
     themeMode: ThemeMode, onThemeChange: (ThemeMode) -> Unit, exact: Boolean, notifications: Boolean,
     onExact: () -> Unit, onNotifications: () -> Unit, graceWarning: Boolean,
     onGraceWarningChange: (Boolean) -> Unit, calendarEnabled: Boolean, calendarGranted: Boolean,
-    onCalendarToggle: (Boolean) -> Unit, onPrayerSettings: () -> Unit, onCsv: () -> Unit,
+    onCalendarToggle: (Boolean) -> Unit, onPrayerSettings: () -> Unit, onRoutines: () -> Unit,
+    motion: Boolean, onMotionChange: (Boolean) -> Unit, onCsv: () -> Unit,
     onBackup: () -> Unit, onRestore: () -> Unit, modifier: Modifier = Modifier
 ) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -1085,7 +1124,27 @@ private fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    if (option != ThemeMode.AMOLED) HorizontalDivider()
+                    if (option != ThemeMode.entries.last()) HorizontalDivider()
+                }
+            }
+        }
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Companion animation", fontWeight = FontWeight.SemiBold)
+                        Text("Small celebrations and expressions", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(motion, onMotionChange)
+                }
+            }
+        }
+        item { GeminiSettingsCard() }
+        item {
+            OutlinedCard(onClick = onRoutines, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text("Routines & rest days", style = MaterialTheme.typography.titleMedium); Text("Manage scheduled tasks", style = MaterialTheme.typography.bodySmall) }
+                    Text("›")
                 }
             }
         }
@@ -1130,7 +1189,7 @@ private fun SettingsScreen(
         }
         item {
             Text("Your data", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Text("Stored locally on your phone. No account, analytics, or internet permission.",
+            Text("Stored locally. No account, sync or analytics. Internet is used only for optional Gemini estimates you request.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
         item {
@@ -1145,7 +1204,7 @@ private fun SettingsScreen(
                 }
             }
         }
-        item { Text("Daily Routine • 0.9.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Text("Daily Routine • 1.0.0", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 

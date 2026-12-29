@@ -13,6 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,12 +66,15 @@ internal fun ProgressScreen(
     var selectedText by rememberSaveable { mutableStateOf(today.toString()) }
     var yearView by rememberSaveable { mutableStateOf(false) }
     var prayerView by rememberSaveable { mutableStateOf(false) }
+    var todayJump by remember { mutableIntStateOf(0) }
     val prayerFlow = remember(activityDao) { activityDao.observeKinds(PrayerRules.allKinds.map { it.name }) }
     val prayers by prayerFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val prayerCounts = remember(prayers) {
-        prayers.groupBy { it.localDate }.mapNotNull { (date, entries) ->
-            runCatching { LocalDate.parse(date) }.getOrNull()?.let { it to PrayerRules.logged(it, entries).size }
-        }.toMap()
+    val prayerCounts by produceState(emptyMap<LocalDate, Int>(), prayers) {
+        value = withContext(Dispatchers.Default) {
+            prayers.groupBy { it.localDate }.mapNotNull { (date, entries) ->
+                runCatching { LocalDate.parse(date) }.getOrNull()?.let { it to PrayerRules.logged(it, entries).size }
+            }.toMap()
+        }
     }
     val prayerStart = prayerCounts.keys.minOrNull()
     fun prayerCount(date: LocalDate): Int? = if (prayerStart == null || date.isBefore(prayerStart)) null
@@ -77,22 +82,23 @@ internal fun ProgressScreen(
     val selected = minOf(LocalDate.parse(selectedText), today)
     val days = remember(summary.days) { summary.days.associateBy { it.date } }
     val current = days[selected]
-    val selectedLogs = history.filter { it.date == selected.toString() }
-    val eligible = StreakRules.eligibleTasks(tasks, history, selected, schedules, rest)
+    val selectedLogs = remember(history, selected) { history.filter { it.date == selected.toString() } }
+    val eligible = remember(tasks, selectedLogs, selected, schedules, rest) { StreakRules.eligibleTasks(tasks, selectedLogs, selected, schedules, rest) }
     val activityFlow = remember(selected) { activityDao.observeDate(selected.toString()) }
     val loadedActivities by activityFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val entries = loadedActivities.filter { it.localDate == selected.toString() }
+    val entries = remember(loadedActivities, selected) { loadedActivities.filter { it.localDate == selected.toString() } }
     val lastWeek = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     val count = if (yearView) 53 else 13
     val first = lastWeek.minusWeeks((count - 1).toLong())
-    val weeks = remember(first, count) { List(count) { first.plusWeeks(it.toLong()) } }
     val periodStart = first
-    val periodDays = summary.days.filter { !it.date.isBefore(periodStart) && !it.date.isAfter(today) }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, weeks.size - 5))
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(yearView, lastWeek) { listState.scrollToItem(weeks.lastIndex) }
-    val total = periodDays.sumOf { it.required }
-    val onTime = periodDays.sumOf { it.onTime }
+    val periodDays = remember(summary.days, first, today) { summary.days.filter { !it.date.isBefore(periodStart) && !it.date.isAfter(today) } }
+    val weeks by produceState(emptyList<HeatWeek>(), today, count, prayerView, days, rest, prayerCounts) {
+        value = withContext(Dispatchers.Default) {
+            if (prayerView) HeatmapModels.prayers(today, count, prayerCounts) else HeatmapModels.routines(today, count, days, rest)
+        }
+    }
+    val total = remember(periodDays) { periodDays.sumOf { it.required } }
+    val onTime = remember(periodDays) { periodDays.sumOf { it.onTime } }
     val percent = if (total > 0) onTime * 100 / total else null
     val periodPrayerCounts = remember(prayerCounts, first, today, prayerStart) {
         generateSequence(first) { it.plusDays(1) }.takeWhile { !it.isAfter(today) }
@@ -145,72 +151,17 @@ internal fun ProgressScreen(
                         FilterChip(selected = yearView, onClick = { yearView = true; selectedText = today.toString() },
                             label = { Text("1 year") })
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { selectedText = today.toString(); scope.launch { listState.animateScrollToItem(weeks.lastIndex) } }) { Text("Today") }
+                        TextButton(onClick = { selectedText = today.toString(); todayJump++ }) { Text("Today") }
                     }
                     Text(if (prayerView) "Select a date; scroll sideways for earlier weeks." else "Select a date; scroll sideways. R = planned rest.", color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall)
-                    // A horizontally scrollable calendar allows larger targets on a phone
-                    // instead of copying a dense desktop contribution chart.
-                    Row(verticalAlignment = Alignment.Top) {
-                        Column(Modifier.padding(top = 22.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf("M", "T", "W", "T", "F", "S", "S").forEach {
-                                Box(Modifier.size(width = 18.dp, height = 48.dp), contentAlignment = Alignment.Center) {
-                                    Text(it, style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                        key(yearView, today) {
-                            LazyRow(Modifier.weight(1f), state = listState, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(weeks, key = { it.toString() }) { week ->
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        val monthDate = (0L..6L).map { week.plusDays(it) }.firstOrNull { it.dayOfMonth == 1 }
-                                        Box(Modifier.width(48.dp).height(18.dp), contentAlignment = Alignment.CenterStart) {
-                                            Text(monthDate?.format(DateTimeFormatter.ofPattern("MMM")) ?: "",
-                                                style = MaterialTheme.typography.labelSmall)
-                                        }
-                                        for (offset in 0L..6L) {
-                                            val date = week.plusDays(offset)
-                                            if (date.isAfter(today)) {
-                                                Spacer(Modifier.size(48.dp))
-                                                continue
-                                            }
-                                            val info = days[date]
-                                            val level = if (prayerView) PrayerRules.level(prayerCount(date)) else progressLevel(info)
-                                            val restDay = !prayerView && date.toString() in rest
-                                            val shape = RoundedCornerShape(8.dp)
-                                            val isSelected = date == selected
-                                            val description = date.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy")) +
-                                                if (prayerView) prayerCount(date)?.let { ", $it of 5 prayers logged" } ?: ", not tracked"
-                                                else if (date.toString() in rest) ", planned rest"
-                                                else if (info == null || info.required == 0) ", no tracked tasks" else
-                                                    ", ${info.onTime} of ${info.required} on time"
-                                            Box(
-                                                Modifier.size(48.dp).clip(shape).background(if (restDay) MaterialTheme.colorScheme.secondaryContainer else progressColor(level))
-                                                    .then(if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, shape) else Modifier)
-                                                    .selectable(selected = isSelected, role = Role.Button, onClick = { selectedText = date.toString() })
-                                                    .semantics { contentDescription = description },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(if (restDay) "R" else date.dayOfMonth.toString(), style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (level == 4) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    val accent = if (prayerView) accentTint(2) else accentTint(1)
+                    key(todayJump, yearView, prayerView) {
+                        if (weeks.isEmpty()) Box(Modifier.fillMaxWidth().height(360.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        else ActivityHeatmap(weeks, selected, { selectedText = it.toString() }, accent)
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically) {
-                        (0..4).forEach { level ->
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Box(Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(progressColor(level)))
-                                Text((if (prayerView) listOf("No data","0/5","1–2","3–4","5/5") else listOf("No plan","0%","<50%","50%+","Perfect"))[level],
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
+                    HeatLegend(if (prayerView) listOf("No data","0/5","1–2","3–4","5/5") else listOf("No plan","0%","<50%","50%+","Perfect"), accent)
+
                 }
             }
         }
@@ -261,7 +212,7 @@ internal fun ProgressScreen(
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(LogKind.fromStored(entry.kind)?.label ?: "Activity", fontWeight = FontWeight.SemiBold)
-                        val details = listOfNotNull(entry.caloriesKcal?.let { "$it kcal" }, entry.note)
+                        val details = listOfNotNull(if (LogKind.fromStored(entry.kind)?.isMeal == true) nutritionLine(entry) else null, entry.note)
                         if (details.isNotEmpty()) Text(details.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
                     }
                     Text(activityTime(entry), fontWeight = FontWeight.Medium)

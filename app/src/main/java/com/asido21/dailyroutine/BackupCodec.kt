@@ -18,7 +18,7 @@ data class RoutineBackup(
 
 object BackupCodec {
     const val FORMAT = "daily-routine-backup"
-    const val VERSION = 2
+    const val VERSION = 3
     const val MAX_BYTES = 25 * 1024 * 1024
     private fun obj(vararg pairs: Pair<String, Any?>): JSONObject = JSONObject().apply {
         pairs.forEach { (key, value) -> put(key, value ?: JSONObject.NULL) }
@@ -44,7 +44,8 @@ object BackupCodec {
             "plannedAt" to c.plannedAt, "actualAt" to c.actualAt, "status" to c.status, "reason" to c.reason, "note" to c.note,
             "reasonPending" to c.reasonPending, "originalPlannedAt" to c.originalPlannedAt, "zoneId" to c.zoneId) },
         "activities" to array(snapshot.activities) { a -> obj("id" to a.id, "kind" to a.kind, "occurredAt" to a.occurredAt,
-            "capturedAt" to a.capturedAt, "localDate" to a.localDate, "zoneId" to a.zoneId, "caloriesKcal" to a.caloriesKcal, "note" to a.note) },
+            "capturedAt" to a.capturedAt, "localDate" to a.localDate, "zoneId" to a.zoneId, "caloriesKcal" to a.caloriesKcal, "note" to a.note, "proteinG" to a.proteinG, "carbsG" to a.carbsG,
+            "fatG" to a.fatG, "nutritionSource" to a.nutritionSource, "estimateNote" to a.estimateNote) },
         "schedules" to array(snapshot.schedules) { s -> obj("taskId" to s.taskId, "effectiveFrom" to s.effectiveFrom,
             "hour" to s.hour, "minute" to s.minute, "dayMask" to s.dayMask, "oneTimeDate" to s.oneTimeDate,
             "weekendHour" to s.weekendHour, "weekendMinute" to s.weekendMinute, "category" to s.category,
@@ -72,7 +73,8 @@ object BackupCodec {
                 j.getString("taskName"), j.getLong("plannedAt"), j.getLong("actualAt"), j.getString("status"),
                 j.str("reason"), j.str("note"), j.getBoolean("reasonPending"), j.long("originalPlannedAt"), j.str("zoneId")) },
             activities = root.rows("activities", 100_000) { j -> ActivityEntry(j.getLong("id"), j.getString("kind"),
-                j.getLong("occurredAt"), j.getLong("capturedAt"), j.getString("localDate"), j.getString("zoneId"), j.int("caloriesKcal"), j.str("note")) },
+                j.getLong("occurredAt"), j.getLong("capturedAt"), j.getString("localDate"), j.getString("zoneId"), j.int("caloriesKcal"), j.str("note"),
+                j.int("proteinG"), j.int("carbsG"), j.int("fatG"), j.str("nutritionSource"), j.str("estimateNote")) },
             schedules = root.rows("schedules", 100_000) { j -> TaskSchedule(j.getLong("taskId"), j.getString("effectiveFrom"),
                 j.getInt("hour"), j.getInt("minute"), j.getInt("dayMask"), j.str("oneTimeDate"),
                 j.int("weekendHour"), j.int("weekendMinute"), j.getString("category"), j.getInt("priority"), j.getInt("earlyMask")) },
@@ -111,6 +113,9 @@ object BackupCodec {
         require(data.activities.distinctBy { it.id }.size == data.activities.size &&
             data.activities.all { it.id > 0 && LogKind.fromStored(it.kind) != null && validDate(it.localDate) &&
                 (it.caloriesKcal == null || it.caloriesKcal in 0..ActivityRules.MAX_KCAL) &&
+                listOf(it.proteinG, it.carbsG, it.fatG).all { v -> v == null || v in 0..ActivityRules.MAX_MACRO } &&
+                (it.nutritionSource == null || it.nutritionSource in listOf("MANUAL", "GEMINI_ESTIMATE", "EDITED_ESTIMATE")) &&
+                (it.estimateNote?.length ?: 0) <= 500 &&
                 (it.note?.length ?: 0) <= ActivityRules.MAX_NOTE && runCatching { ZoneId.of(it.zoneId) }.isSuccess }) { "Invalid activity" }
         val prayerKeys = data.activities.filter { LogKind.fromStored(it.kind)?.isPrayer == true }.map {
             it.localDate to PrayerRules.kindForDate(LogKind.fromStored(it.kind)!!, LocalDate.parse(it.localDate))

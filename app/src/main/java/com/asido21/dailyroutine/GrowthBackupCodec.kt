@@ -78,7 +78,7 @@ object GrowthBackupCodec {
     }
     fun csv(d: GrowthBackup): String = buildString {
         fun row(vararg cells: String?) {
-            append(cells.joinToString(",") { AnalyticsRules.csvCell(it) }).append("\r\n")
+            append((cells.toList() + List(5) { null }).joinToString(",") { AnalyticsRules.csvCell(it) }).append("\r\n")
         }
         d.sessions.forEach { s ->
             val z = ZoneId.of(s.zoneId)

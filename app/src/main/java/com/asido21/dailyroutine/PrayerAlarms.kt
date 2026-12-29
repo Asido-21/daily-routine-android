@@ -104,10 +104,9 @@ object PrayerAlarmScheduler {
         if (manager.getNotificationChannel(PRAYER_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
-        val log = PendingIntent.getBroadcast(context, 0, Intent(context, PrayerReceiver::class.java).apply {
-            action = PRAYER_LOG
+        val log = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java).apply {
             data = Uri.parse("routine://prayer-log/${kind.name}/$date")
-            putExtra("kind", kind.name); putExtra("date", date); putExtra("planned", planned)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(context, PRAYER_CHANNEL)
             .setSmallIcon(R.drawable.ic_reminder).setContentTitle("${kind.label} prayer")

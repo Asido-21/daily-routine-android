@@ -38,7 +38,7 @@ internal fun CalendarConflictDialog(
     val selectedPlan = selected
     val valid = selectedPlan != null && CalendarRules.validPostpone(planned, selectedPlan, now, date, zone) &&
         CalendarRules.conflicts(selectedPlan, events).isEmpty()
-    val dark = MaterialTheme.colorScheme.background == Color.Black
+    val dark = MaterialTheme.colorScheme.background.isDarkSurface()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Calendar conflict") },

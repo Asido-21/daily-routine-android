@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.room.withTransaction
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.time.*
 import java.time.format.DateTimeFormatter
@@ -111,10 +113,12 @@ fun GrowthScreen(page: GrowthPage, onPage: (GrowthPage) -> Unit, data: GrowthBac
                         }
                     }
                     for (p in GrowthPage.entries.filter { it != GrowthPage.HOME && it != GrowthPage.FOCUS }) {
-                        OutlinedCard(onClick = { onPage(p) }, modifier = Modifier.fillMaxWidth()) {
+                        val tint = accentTint(p.ordinal)
+                        Card(onClick = { onPage(p) }, modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = tint.copy(alpha = .11f)), shape = RoundedCornerShape(22.dp)) {
                             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(p.label, style = MaterialTheme.typography.titleMedium)
+                                    Text(p.label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = tint)
                                     Text(when (p) {
                                         GrowthPage.HABITS -> "${GrowthRules.habitsDone(today, data)} completed today"
                                         GrowthPage.GOALS -> "Daily, weekly and monthly targets"
@@ -548,49 +552,20 @@ private fun GrowthInsights(data: GrowthBackup, today: LocalDate) {
             Text("${end.minusDays(90)} – $end", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
             TextButton(onClick = { end = minOf(today, end.plusWeeks(13)); selected = end }, enabled = end < today) { Text("Newer ›") }
         }
-        val start = end.minusDays(90).with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-        val weeks = ((java.time.temporal.ChronoUnit.DAYS.between(start, end) / 7) + 1).toInt()
-        val earliest = if (study) data.sessions.minOfOrNull { it.localDate } else data.habits.minOfOrNull { it.createdDate }
-        val gridScroll = rememberScrollState()
-        LaunchedEffect(end, gridScroll.maxValue) { if (gridScroll.maxValue != Int.MAX_VALUE) gridScroll.scrollTo(gridScroll.maxValue) }
-        Row(Modifier.horizontalScroll(gridScroll), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("M", "T", "W", "T", "F", "S", "S").forEach { label ->
-                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { Text(label, style = MaterialTheme.typography.labelSmall) }
-                }
-            }
-            repeat(weeks) { week ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    repeat(7) { weekday ->
-                        val day = start.plusDays(week * 7L + weekday)
-                        val recorded = earliest != null && day.toString() >= earliest && day <= end
-                        val minutes = data.sessions.filter { it.localDate == day.toString() }.sumOf { it.focusedMs } / 60_000
-                        val due = if (study) 0 else data.habits.count { GrowthRules.habitVersion(it, day, data.versions) != null }
-                        val ratio = if (study) (minutes / 90f).coerceIn(0f, 1f)
-                            else if (due == 0) 0f else GrowthRules.habitsDone(day, data).toFloat() / due
-                        val tracked = recorded && (study || due > 0)
-                        val color = if (!tracked) MaterialTheme.colorScheme.surfaceContainerHigh
-                            else MaterialTheme.colorScheme.primary.copy(alpha = if (ratio == 0f) .12f else .25f + .75f * ratio)
-                        Box(Modifier.size(48.dp).background(color, RoundedCornerShape(5.dp)).semantics {
-                            contentDescription = if (!tracked) "$day, not tracked" else if (study) "$day, $minutes study minutes" else "$day, ${GrowthRules.habitsDone(day, data)} of $due habits complete"
-                            stateDescription = if (selected == day) "Selected" else "Not selected"
-                        }
-                            .then(if (day <= end) Modifier.clickable {
-                                selected = day
-                            } else Modifier), contentAlignment = Alignment.Center) {
-                            if (selected == day) Text("•", color = if (ratio > .5f) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                }
-            }
+        val weeks by produceState(emptyList<HeatWeek>(), end, study, data.sessions, data.habits, data.versions, data.habitLogs) {
+            value = withContext(Dispatchers.Default) { HeatmapModels.growth(end, 13, study, data) }
         }
-        Text(if (study) "Light → dark: 0–90+ study minutes" else "Light → dark: 0–100% scheduled habits complete", style = MaterialTheme.typography.bodySmall)
+        val accent = if (study) accentTint(2) else accentTint(1)
+        if (weeks.isEmpty()) Box(Modifier.fillMaxWidth().height(360.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        else ActivityHeatmap(weeks, selected, { selected = it }, accent)
+        HeatLegend(if (study) listOf("No data", "0 min", "<30m", "30–89m", "90m+") else listOf("No plan", "0%", "<50%", "50%+", "Done"), accent)
+        Text(if (study) "Focus minutes per day" else "Scheduled habit targets completed", style = MaterialTheme.typography.bodySmall)
         Text("Grey: no tracking or no habit scheduled.", style = MaterialTheme.typography.bodySmall)
     }
     Panel {
         Heading(selected.format(DateTimeFormatter.ofPattern("EEEE, d MMM yyyy")))
         if (study) {
-            val sessions = data.sessions.filter { it.localDate == selected.toString() }
+            val sessions = remember(data.sessions, selected) { data.sessions.filter { it.localDate == selected.toString() } }
             Text("${duration(sessions.sumOf { it.focusedMs })} · ${sessions.size} sessions")
             sessions.groupBy { it.subject }.toList().sortedByDescending { (_, s) -> s.sumOf { it.focusedMs } }.forEach { (name, rows) ->
                 Text("$name · ${duration(rows.sumOf { it.focusedMs })}")
@@ -603,7 +578,7 @@ private fun GrowthInsights(data: GrowthBackup, today: LocalDate) {
     }
     if (study) Panel {
         Heading("By subject · last 30 days")
-        val rows = data.sessions.filter { it.localDate >= today.minusDays(29).toString() && it.localDate <= today.toString() }
+        val rows = remember(data.sessions, today) { data.sessions.filter { it.localDate >= today.minusDays(29).toString() && it.localDate <= today.toString() } }
         if (rows.isEmpty()) Text("No sessions logged yet.")
         rows.groupBy { it.subject }.toList().sortedByDescending { (_, s) -> s.sumOf { it.focusedMs } }.forEach { (name, sessions) ->
             Text("$name · ${duration(sessions.sumOf { it.focusedMs })}")
