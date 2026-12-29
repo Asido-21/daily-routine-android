@@ -81,6 +81,9 @@ class NutritionAndHeatmapTest {
             habitLogs = listOf(HabitLog(1,h.createdDate,1,1),HabitLog(1,date.toString(),1,2)))
         val cells = HeatmapModels.growth(date,13,false,data).flatMap { it.cells }
         assertEquals(4,cells.first { it.date == date.minusDays(1) }.level)
-        assertEquals(2,cells.first { it.date == date }.level)
+        // The heatmap counts completed habits, not fractional target progress.
+        val today = cells.first { it.date == date }
+        assertEquals(1,today.level)
+        assertTrue(today.description.contains("0 of 1 habits completed"))
     }
 }
