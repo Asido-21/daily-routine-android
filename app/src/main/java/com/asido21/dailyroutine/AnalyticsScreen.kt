@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
@@ -24,8 +26,10 @@ internal fun AnalyticsScreen(today: LocalDate, now: Long, tasks: List<DailyTask>
     var period by rememberSaveable { mutableIntStateOf(7) }
     var showFullTrend by rememberSaveable { mutableStateOf(false) }
     val from = today.minusDays(period.toLong() - 1)
-    val rows = remember(from, today, now, tasks, schedules, history, rest, postponements) {
-        AnalyticsRules.occurrences(tasks, history, schedules, rest, postponements, from, today, now, ZoneId.systemDefault())
+    val rows by produceState(emptyList<ReportOccurrence>(), from, today, now, tasks, schedules, history, rest, postponements) {
+        value = withContext(Dispatchers.Default) {
+            AnalyticsRules.occurrences(tasks, history, schedules, rest, postponements, from, today, now, ZoneId.systemDefault())
+        }
     }
     val metrics = remember(rows) { AnalyticsRules.metrics(rows) }
     val daily = remember(rows) { rows.groupBy { it.date }.mapValues { (_, v) -> AnalyticsRules.metrics(v) } }

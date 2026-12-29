@@ -55,6 +55,13 @@ fun growthState(app: RoutineApp): GrowthBackup {
 }
 
 @Composable
+private fun motivationState(data: GrowthBackup, history: List<Completion>, today: LocalDate): State<GrowthRules.Motivation> =
+    produceState(GrowthRules.Motivation(0L,1L,0,0,0,0L,false,0,0,false),
+        data.sessions, data.habits, data.versions, data.habitLogs, data.recovery, history, today) {
+        value = withContext(Dispatchers.Default) { GrowthRules.motivation(data, history, today) }
+    }
+
+@Composable
 private fun Panel(content: @Composable ColumnScope.() -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         modifier = Modifier.fillMaxWidth()) {
@@ -98,7 +105,7 @@ fun GrowthScreen(page: GrowthPage, onPage: (GrowthPage) -> Unit, data: GrowthBac
             when (page) {
                 GrowthPage.HOME -> {
                     Heading("Growth", "Build a routine that lasts.")
-                    val m = remember(data, history, today) { GrowthRules.motivation(data, history, today) }
+                    val m by motivationState(data, history, today)
                     if (data.motivation.enabled) Panel {
                         Text("Level ${m.level} · ${m.xp} XP", style = MaterialTheme.typography.titleLarge)
                         ProgressLine(m.xp % 100, 100)
@@ -157,7 +164,7 @@ fun GrowthScreen(page: GrowthPage, onPage: (GrowthPage) -> Unit, data: GrowthBac
                         Text("Optional, once daily. No alerts on planned rest days.", style = MaterialTheme.typography.bodySmall)
                     }
                     if (settings.enabled) {
-                        val m = remember(data, history, today) { GrowthRules.motivation(data, history, today) }
+                        val m by motivationState(data, history, today)
                         Panel {
                             Heading("Level ${m.level}", "${m.xp} total XP · ${100 - m.xp % 100} XP to next level")
                             ProgressLine(m.xp % 100, 100)
@@ -207,18 +214,6 @@ private fun FocusPage(app: RoutineApp, data: GrowthBackup, today: LocalDate) {
     var manual by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<StudySession?>(null) }
     var sessionDay by remember(today) { mutableStateOf(today) }
-    var clock by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(timer.phase, timer.token, timer.deadlineElapsed) {
-        while (timer.phase == "RUNNING") {
-            clock = System.currentTimeMillis()
-            if (GrowthRules.remaining(timer, clock, SystemClock.elapsedRealtime(), GrowthAlarms.boot(context)) <= 0L) {
-                GrowthAlarms.timerAction(context); break
-            }
-            delay(500)
-        }
-    }
-    val left = GrowthRules.remaining(timer, clock, SystemClock.elapsedRealtime(), GrowthAlarms.boot(context))
-    val seconds = (left + 999) / 1000
     fun action(name: String, settings: FocusTimer? = null) {
         if (!busy) {
             busy = true
@@ -233,15 +228,7 @@ private fun FocusPage(app: RoutineApp, data: GrowthBackup, today: LocalDate) {
                     label = { Text(pretty(mode)) }, enabled = timer.phase == "IDLE" && !busy)
             }
         }
-        Box(Modifier.fillMaxWidth().height(190.dp), contentAlignment = Alignment.Center) {
-            val total = if (timer.phase == "IDLE") GrowthRules.minutes(timer) * 60_000L else timer.durationMs
-            CircularProgressIndicator(progress = { (left.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                modifier = Modifier.size(180.dp), strokeWidth = 8.dp)
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("%02d:%02d".format(seconds / 60, seconds % 60), fontSize = 42.sp, fontWeight = FontWeight.SemiBold)
-                Text(pretty(timer.phase), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
+        FocusDial(timer)
         Text(if (timer.subject.isBlank()) "General" else timer.subject, style = MaterialTheme.typography.titleMedium)
         Text("${timer.cycles} completed focus blocks")
         Button(onClick = { action(if (timer.phase == "RUNNING") "PAUSE" else "START") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
@@ -312,6 +299,33 @@ private fun FocusPage(app: RoutineApp, data: GrowthBackup, today: LocalDate) {
             val row = StudySession(UUID.randomUUID().toString(), subject.trim().ifBlank { "General" }, end - ms, end, ms, "MANUAL", date.toString(), zone.id)
             manual = false; sessionDay = date; scope.launch { app.growthDao.saveSession(row); RoutineWidgets.refresh(context) }
         }) { Text("Log") } }, dismissButton = { TextButton(onClick = { manual = false }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun FocusDial(timer: FocusTimer) {
+    val context = LocalContext.current
+    val boot = remember(context) { GrowthAlarms.boot(context) }
+    var clock by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(timer.phase, timer.token, timer.deadlineElapsed) {
+        while (timer.phase == "RUNNING") {
+            clock = System.currentTimeMillis()
+            if (GrowthRules.remaining(timer, clock, SystemClock.elapsedRealtime(), boot) <= 0L) {
+                GrowthAlarms.timerAction(context); break
+            }
+            delay(500)
+        }
+    }
+    val left = GrowthRules.remaining(timer, clock, SystemClock.elapsedRealtime(), boot)
+    val seconds = (left + 999) / 1000
+    val total = if (timer.phase == "IDLE") GrowthRules.minutes(timer) * 60000L else timer.durationMs
+    Box(Modifier.fillMaxWidth().height(210.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(progress = { (left.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+            modifier = Modifier.size(198.dp), strokeWidth = 9.dp, color = accentTint(2), trackColor = accentTint(2).copy(alpha=.13f))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("%02d:%02d".format(seconds / 60, seconds % 60), fontSize = 46.sp, fontWeight = FontWeight.SemiBold)
+            Text(pretty(timer.phase), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -445,7 +459,9 @@ private fun GoalsPage(app: RoutineApp, data: GrowthBackup, today: LocalDate, his
     val goals = data.goals.filter { it.createdDate <= date.toString() && (it.archivedDate == null || it.archivedDate > date.toString()) }
     if (goals.isEmpty()) Text("Create a goal to track progress automatically or manually.")
     goals.forEach { g ->
-        val value = GrowthRules.goalProgress(g, date, data, history)
+        val value by produceState(0L, g, date, data.sessions, data.habits, data.versions, data.habitLogs, data.goalLogs, history) {
+            this.value = withContext(Dispatchers.Default) { GrowthRules.goalProgress(g, date, data, history) }
+        }
         Panel {
             Text(g.name, style = MaterialTheme.typography.titleMedium)
             Text("${pretty(g.period)} · ${pretty(g.kind)} · since ${GrowthRules.periodStart(date, g.period)}")

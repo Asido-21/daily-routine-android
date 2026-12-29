@@ -1,6 +1,24 @@
 # Daily Routine
 
-An offline-only personal Android app, designed for one user on a Pixel 7 Pro. Kotlin, Jetpack Compose, Material 3 and Room. No Internet permission, cloud service, accounts or analytics.
+An offline-first personal Android app, designed for one user on a Pixel 7 Pro. Kotlin, Jetpack Compose, Material 3 and Room. No account, cloud synchronization or analytics. Only optional, explicitly requested Gemini meal estimates use Internet access.
+
+## Milestone 1.0 — Combined phases 10 and 11
+
+### Phase 10: design and performance
+- New original Paper, Midnight, AMOLED, Forest and Lavender themes, plus Follow device. Warm surfaces, coloured actions, stronger typographic hierarchy, compact task agenda, an original animated seed companion and new launcher icon. Companion animation can be disabled in Settings. Nothing is copied from the referenced productivity apps.
+- Bottom navigation is Today, Log, Growth, Progress and Settings. Routines/rest days are accessible through Today → Manage or Settings → Routines & rest days. Full Log is now directly accessible. Existing notifications, tasks, prayer settings, focus timer and exports continue.
+- Today prioritizes today's actual routine, progress, next task and quick actions. Growth has coloured category cards; meal logging has a full-screen form.
+- Performance: precompute routine/prayer and study/habit heatmap models off the main thread. The shared fixed-height, keyed lazy week strip renders visible weeks only with 48 dp selection targets. Indexed habit history avoids scanning every log for every calendar cell; goals and motivation use an indexed/background calculation. Historical streak calculations are moved off the UI thread and only recomputed when records/schedules/date or current grace-period eligibility changes. Stable Room flows, memoized day lists and scoped timer composition reduce unnecessary recompositions.
+- Local synthetic JVM benchmark (730 days, 24 habits, 17,520 logs, 86 visible-period dates): naive repeated scans ~42.34 ms, indexed model construction ~0.93 ms, same completion counts. This is a calculation benchmark on the development Mac, not an Android rendering or frame-rate measurement. Test on Pixel.
+
+### Phase 11: intentional logging and optional AI
+- Wake, brush and prayer buttons open a clock picker. Press OK to save selected time, or cancel without a record. Past dates can be logged from Log. New prayer notification actions open the confirmation flow; routine task Done/Skip still records the actual action timestamp as designed. Separate capture timestamp is retained.
+- Breakfast, lunch, dinner, snack and other meal open a details form with selectable date/time, food/portions description, optional kcal and protein/carbs/fat amounts. Save explicitly. Historical entries can be edited/deleted; local daily totals distinguish missing fields from zero and show coverage.
+- Gemini setup is optional and disabled by default. Settings → Gemini meal estimates → Add API key, enter your own restricted key from Google AI Studio and supported model ID (default Gemini 3.5 Flash-Lite). A key is encrypted using Android Keystore and is not embedded in source, exported or sent to the GitHub build. A personal mobile key is not equivalent to proxy-backed production credential security; restrict quota/key, revoke if needed, and do not share it. See [Gemini API key documentation](https://ai.google.dev/gemini-api/docs/api-key).
+- The only network request is a user-confirmed HTTPS estimate to Google's Gemini API. Only the food description and generic nutrition-estimation instruction are sent (not date, prayer, task or journal history). No auto-retries, telemetry or sync. API usage may incur charges depending on key/project. Estimates are approximate, include assumptions, and are editable; no dietary targets or advice. Manual logging works without a key or network. Live Gemini calls require the user's key and have not been exercised with personal food data in CI.
+- Database schema 6→7 adds five nullable nutrition fields, preserving existing activities. JSON backup v3 reads v1/v2; CSV adds protein_g, carbs_g, fat_g, nutrition_source, estimate_note columns. No API key included. As always, export a JSON backup before updating and install over the previous persistently signed APK.
+
+See [phase 10–11 device checklist](docs/usability-review.md#device-test-acceptance-checks-for-combined-phases-1011).
 
 ## Milestone 0.9 — Combined phases 8 and 9
 

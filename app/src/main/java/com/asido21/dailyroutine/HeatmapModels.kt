@@ -43,8 +43,7 @@ object HeatmapModels {
         // Single indexing pass; no full-history filtering inside each date cell.
         val minutesByDay = if (study) data.sessions.groupingBy { it.localDate }.fold(0L) { sum, session -> sum + session.focusedMs } else emptyMap()
         val earliest = if (study) minutesByDay.keys.minOrNull() else null
-        val versions = if (study) emptyMap() else data.versions.groupBy { it.habitId }
-        val logs = if (study) emptyMap() else data.habitLogs.associateBy { it.habitId to it.date }
+        val index = if (study) null else GrowthRules.HabitIndex(data)
         return weeks(end, count) { date ->
             val code = date.toString()
             if (study) {
@@ -54,14 +53,7 @@ object HeatmapModels {
                 }
                 HeatCell(date, level, "${date.format(full)}, " + if (level == 0) "not tracked" else "$minutes study minutes")
             } else {
-                var due = 0; var done = 0
-                data.habits.forEach { h ->
-                    val v = GrowthRules.habitVersion(h, date, versions[h.id].orEmpty())
-                    if (v != null) {
-                        due++
-                        if ((logs[h.id to code]?.value ?: 0) >= v.target) done++
-                    }
-                }
+                val (due, done) = requireNotNull(index).counts(date)
                 val level = when { due == 0 -> 0; done == 0 -> 1; done == due -> 4; done * 2 < due -> 2; else -> 3 }
                 HeatCell(date, level, "${date.format(full)}, " + if (due == 0) "no habits due" else "$done of $due habits completed")
             }

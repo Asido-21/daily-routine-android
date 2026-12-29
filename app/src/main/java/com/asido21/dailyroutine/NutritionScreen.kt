@@ -219,9 +219,11 @@ internal fun ActivityEntryEditor(entry: ActivityEntry, saving: Boolean = false, 
                             }
                         }
                         Text("Nutrition · optional", style = MaterialTheme.typography.titleLarge)
-                        NutrientField(calories, { calories = it; manualChange() }, "Energy", "kcal", ActivityRules::validCalories, !aiBusy && !saving, Modifier.fillMaxWidth())
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            NutrientField(calories, { calories = it; manualChange() }, "Energy", "kcal", ActivityRules::validCalories, !aiBusy && !saving, Modifier.weight(1f))
                             NutrientField(protein, { protein = it; manualChange() }, "Protein", "g", ActivityRules::validMacro, !aiBusy && !saving, Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             NutrientField(carbs, { carbs = it; manualChange() }, "Carbs", "g", ActivityRules::validMacro, !aiBusy && !saving, Modifier.weight(1f))
                             NutrientField(fat, { fat = it; manualChange() }, "Fat", "g", ActivityRules::validMacro, !aiBusy && !saving, Modifier.weight(1f))
                         }

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,6 +66,7 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -246,8 +248,8 @@ private fun RoutineScreen(
     }
     val progress = streak.days.lastOrNull { it.date == today } ?: blankDay
     val pendingReasons = remember(history) { history.filter { it.reasonPending } }
-    var screen by remember { mutableStateOf(Screen.TODAY) }
-    var growthPage by remember { mutableStateOf(GrowthPage.HOME) }
+    var screen by rememberSaveable { mutableStateOf(Screen.TODAY) }
+    var growthPage by rememberSaveable { mutableStateOf(GrowthPage.HOME) }
     val storedTimer by remember(app) { app.growthDao.observeTimer() }.collectAsStateWithLifecycle(null)
     val timer = storedTimer ?: FocusTimer()
     val growthHolder = rememberSaveableStateHolder()
@@ -390,7 +392,7 @@ private fun RoutineScreen(
     }
     LaunchedEffect(conflictTarget, tasks, byTask, date, reasonEditor, activityEditor, activityDelete, clockOpen, editor, archive) {
         val target = conflictTarget
-        if (target != null && !clockOpen && reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null) {
+        if (target != null && logTarget == null && !clockOpen && reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null) {
             if (target.date != date || byTask[target.taskId] != null) {
                 onConflictTargetHandled()
                 snackbar.showSnackbar("This task is no longer pending today.")
@@ -410,7 +412,7 @@ private fun RoutineScreen(
     }
     LaunchedEffect(history, reasonTarget, reasonEditor, activityEditor, activityDelete, clockOpen, editor, archive, conflictDialog, conflictTarget,
         correction, planningRest, removeRest, clearRest, busyTransfer, restorePreview) {
-        if (correction == null && !planningRest && removeRest == null && !clearRest && !busyTransfer && restorePreview == null && !clockOpen && reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null && conflictDialog == null && conflictTarget == null) {
+        if (correction == null && !planningRest && removeRest == null && !clearRest && !busyTransfer && restorePreview == null && logTarget == null && !clockOpen && reasonEditor == null && activityEditor == null && activityDelete == null && editor == null && archive == null && conflictDialog == null && conflictTarget == null) {
             val target = reasonTarget
             val requested = if (target == null) null else history.find {
                 it.taskId == target.first && it.date == target.second && it.status != "ON_TIME"
@@ -1117,6 +1119,17 @@ private fun SettingsScreen(
                         onClick = { onThemeChange(option) }).padding(start = 8.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = themeMode == option, onClick = null)
+                        val (bg, accent) = when(option) {
+                            ThemeMode.SYSTEM -> Color(0xFFEEE9DF) to Color(0xFF342A4D)
+                            ThemeMode.LIGHT -> Color(0xFFF9F6F0) to Color(0xFF9D461F)
+                            ThemeMode.MIDNIGHT -> Color(0xFF20222C) to Color(0xFFCFBBFF)
+                            ThemeMode.AMOLED -> Color.Black to Color(0xFFA0EDBC)
+                            ThemeMode.FOREST -> Color(0xFF1D3025) to Color(0xFFBDFE83)
+                            ThemeMode.LAVENDER -> Color(0xFFF7F3FC) to Color(0xFF7150A4)
+                        }
+                        Box(Modifier.size(38.dp).background(bg, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(18.dp).background(accent, CircleShape))
+                        }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(option.label, fontWeight = FontWeight.SemiBold)

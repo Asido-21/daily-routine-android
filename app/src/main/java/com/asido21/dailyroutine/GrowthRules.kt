@@ -46,10 +46,24 @@ object GrowthRules {
             ?.takeIf { it.dayMask and (1 shl (date.dayOfWeek.value - 1)) != 0 }
     }
     fun habitValue(habit: Long, date: LocalDate, logs: List<HabitLog>) =
-        logs.firstOrNull { it.habitId == habit && it.date == date.toString() }?.value ?: 0
-    fun habitsDone(date: LocalDate, data: GrowthBackup) = data.habits.count { h ->
-        habitVersion(h, date, data.versions)?.let { habitValue(h.id, date, data.habitLogs) >= it.target } == true
+        date.toString().let { key -> logs.firstOrNull { it.habitId == habit && it.date == key } }?.value ?: 0
+    // Immutable, reusable index for progress calculations across many dates.
+    class HabitIndex(data: GrowthBackup) {
+        private val habits = data.habits
+        private val versions = data.versions.groupBy { it.habitId }
+        private val logs = data.habitLogs.associateBy { it.habitId to it.date }
+        fun counts(date: LocalDate): Pair<Int, Int> {
+            var due = 0; var done = 0
+            val key = date.toString()
+            for (h in habits) {
+                val v = habitVersion(h, date, versions[h.id].orEmpty()) ?: continue
+                due++
+                if ((logs[h.id to key]?.value ?: 0) >= v.target) done++
+            }
+            return due to done
+        }
     }
+    fun habitsDone(date: LocalDate, data: GrowthBackup) = HabitIndex(data).counts(date).second
     fun periodStart(date: LocalDate, period: String) = when (period) {
         "WEEKLY" -> date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         "MONTHLY" -> date.withDayOfMonth(1)
@@ -63,7 +77,7 @@ object GrowthRules {
         return when (goal.kind) {
             "FOCUS_MINUTES" -> data.sessions.filter { inPeriod(it.localDate) }.sumOf { it.focusedMs } / 60_000
             "TASKS_DONE" -> history.count { inPeriod(it.date) && it.status in listOf("ON_TIME", "LATE") }.toLong()
-            "HABITS_DONE" -> generateSequence(start) { it.plusDays(1).takeIf { d -> d <= end } }.sumOf { habitsDone(it, data).toLong() }
+            "HABITS_DONE" -> HabitIndex(data).let { index -> generateSequence(start) { it.plusDays(1).takeIf { d -> d <= end } }.sumOf { index.counts(it).second.toLong() } }
             else -> data.goalLogs.filter { it.goalId == goal.id && inPeriod(it.date) }.sumOf { it.value.toLong() }
         }
     }
@@ -71,10 +85,11 @@ object GrowthRules {
     fun activity(data: GrowthBackup, history: List<Completion>, today: LocalDate): List<Activity> {
         val tasks = history.filter { it.status in listOf("ON_TIME", "LATE") }.groupBy { it.date }
         val study = data.sessions.groupBy { it.localDate }
+        val index = HabitIndex(data)
         val days = (tasks.keys + study.keys + data.habitLogs.map { it.date }).filter { it <= today.toString() }.distinct().sorted()
         return days.map { d ->
             val t = tasks[d].orEmpty(); val minutes = study[d].orEmpty().sumOf { it.focusedMs } / 60_000
-            val habits = habitsDone(LocalDate.parse(d), data)
+            val habits = index.counts(LocalDate.parse(d)).second
             Activity(d, t.sumOf { if (it.status == "ON_TIME") 10L else 6L }.coerceAtMost(100).toInt() +
                 minutes.coerceAtMost(120).toInt() + (habits * 8).coerceAtMost(80), minutes, t.size, habits)
         }.filter { it.xp > 0 }
